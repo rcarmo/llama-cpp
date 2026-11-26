@@ -1607,6 +1607,31 @@ void ggml_vec_dot_q8_0_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const voi
     *s = sumf;
 }
 
+#if defined(__AVX2__) && defined(__AVXVNNI__) && defined(__FMA__)
+// Two weight rows share one Q8_0 activation row. Stride is in blocks.
+void ggml_vec_dot_q8_0_q8_0_pair(int n, float * GGML_RESTRICT s, const void * GGML_RESTRICT vx,
+                               size_t stride, const void * GGML_RESTRICT vy) {
+    assert(n % QK8_0 == 0);
+    const block_q8_0 * GGML_RESTRICT x0 = vx;
+    const block_q8_0 * GGML_RESTRICT y = vy;
+    const block_q8_0 * x1 = x0 + stride;
+    __m256 acc0 = _mm256_setzero_ps();
+    __m256 acc1 = _mm256_setzero_ps();
+    for (int i = 0; i < n / QK8_0; ++i) {
+        const float dy = GGML_CPU_FP16_TO_FP32(y[i].d);
+        const __m256i qy = _mm256_loadu_si256((const __m256i *)y[i].qs);
+        const __m256 d0 = _mm256_set1_ps(GGML_CPU_FP16_TO_FP32(x0[i].d) * dy);
+        const __m256 d1 = _mm256_set1_ps(GGML_CPU_FP16_TO_FP32(x1[i].d) * dy);
+        const __m256i q0 = _mm256_loadu_si256((const __m256i *)x0[i].qs);
+        const __m256i q1 = _mm256_loadu_si256((const __m256i *)x1[i].qs);
+        acc0 = _mm256_fmadd_ps(d0, mul_sum_i8_pairs_float(q0, qy), acc0);
+        acc1 = _mm256_fmadd_ps(d1, mul_sum_i8_pairs_float(q1, qy), acc1);
+    }
+    s[0] = hsum_float_8(acc0);
+    s[1] = hsum_float_8(acc1);
+}
+#endif
+
 void ggml_vec_dot_tq1_0_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
     assert(nrc == 1);
     UNUSED(nrc);

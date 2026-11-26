@@ -81,6 +81,24 @@
 #define SWAP(x, y, T) do { T SWAP = x; (x) = y; (y) = SWAP; } while (0)
 
 static bool ggml_cpu_q6_pair_enabled = false;
+#if defined(__AVX2__) && defined(__AVXVNNI__) && defined(__FMA__)
+static bool ggml_cpu_q8_projection_pair_enabled = false;
+
+static bool ggml_cpu_q8_projection_pair_shape(const struct ggml_tensor * w) {
+    const bool query = w->ne[0] == 2304 && w->ne[1] == 3072;
+    const bool output = w->ne[0] == 3072 && w->ne[1] == 2304;
+    if ((!query && !output) || strncmp(w->name, "blk.", 4) != 0) {
+        return false;
+    }
+    const char * layer = w->name + 4;
+    const char * suffix = layer + strspn(layer, "0123456789");
+    if (suffix == layer) {
+        return false;
+    }
+    return query ? (strcmp(suffix, ".attn_q.weight") == 0 || strcmp(suffix, ".attn_qkv_gate.weight") == 0)
+                 : strcmp(suffix, ".attn_output.weight") == 0;
+}
+#endif
 
 // precomputed f32 table for f16 (256 KB) (simd-mappings.h)
 float ggml_table_f32_f16[1 << 16];
@@ -1432,6 +1450,28 @@ static void ggml_compute_forward_mul_mat_one_chunk(
     const int64_t blck_1 = 16;
 
     const size_t src1_col_stride = src1_cont || src1->type != vec_dot_type ? row_size : nb11;
+
+#if defined(__AVX2__) && defined(__AVXVNNI__) && defined(__FMA__)
+    if (ggml_cpu_q8_projection_pair_enabled && !params->use_ref && type == GGML_TYPE_Q8_0 &&
+        ggml_get_op_params_i32(dst, 0) == GGML_PREC_UNDEFINED &&
+        num_rows_per_vec_dot == 1 && vec_dot_type == GGML_TYPE_Q8_0 &&
+        (src1->type == GGML_TYPE_F32 || src1->type == GGML_TYPE_Q8_0) &&
+        ne11 == 1 && ne02 == 1 && ne03 == 1 && ne12 == 1 && ne13 == 1 &&
+        src1_cont && ggml_is_contiguous(src0) && ggml_is_contiguous(dst) &&
+        ggml_cpu_q8_projection_pair_shape(src0)) {
+        const block_q8_0 * weights = src0->data;
+        float * out = dst->data;
+        const size_t stride = nb01 / sizeof(block_q8_0);
+        int64_t r = ir0_start;
+        for (; r + 1 < ir0_end; r += 2) {
+            ggml_vec_dot_q8_0_q8_0_pair(ne00, out + r, weights + r * stride, stride, wdata);
+        }
+        if (r < ir0_end) {
+            vec_dot(ne00, out + r, 0, weights + r * stride, 0, wdata, 0, 1);
+        }
+        return;
+    }
+#endif
 
     if (ggml_cpu_q6_pair_enabled && !params->use_ref && type == GGML_TYPE_Q6_K &&
         ggml_get_op_params_i32(dst, 0) != GGML_PREC_F32 &&
@@ -4279,6 +4319,13 @@ void ggml_cpu_init(void) {
             const char * env = getenv("GGML_CPU_Q6_PAIR");
             ggml_cpu_q6_pair_enabled = ggml_cpu_q6_pair_supported() && env != NULL && atoi(env) == 1;
         }
+
+#if defined(__AVX2__) && defined(__AVXVNNI__) && defined(__FMA__)
+        {
+            const char * env = getenv("GGML_CPU_Q8_PROJECTION_PAIR");
+            ggml_cpu_q8_projection_pair_enabled = env != NULL && strcmp(env, "1") == 0;
+        }
+#endif
 
         is_first_call = false;
     }
