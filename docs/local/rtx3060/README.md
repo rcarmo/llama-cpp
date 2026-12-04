@@ -4,7 +4,7 @@ The local CUDA work on this host now lives in one place instead of being scatter
 
 ## Current headline
 
-[Qwen4-35B-A3B, 4 December 2026](qwen4-35b-a3b-20261204.md) documents the current upstream-pinned deployment: 52-53 short-decode tok/s, 131k configured context and 36k tested retrieval, with LAN and HTTPS UI access. The larger-context trial and fork-source integration are qualified separately.
+[Qwen4-35B-A3B, 4 December 2026](qwen4-35b-a3b-20261204.md) documents the selected fixed-core deployment: 262144 context, q8 target KV, MTP1, 2531 MiB cache and 250096-token uncached retrieval. Short decode is about 44-45 tok/s; the faster 131k/5300 MiB profile remains rollback. The cache fix saves 68 MiB at equal active capacity. LAN and valid-certificate HTTPS API checks passed; a fresh browser rerun was unavailable because WebKit was missing.
 
 ## Earlier GSQ campaign
 
@@ -14,7 +14,7 @@ Raw evidence for that series lives under [`tools/pi/benchmarks/results/gsq-opt/`
 
 ## Reports in order
 
-* [Qwen4 MoE cache eviction trace and tuning bounds](qwen4-moe-cache-20261204.md) -- native policy, phase adaptation, held-out replay and a proposed runtime validation contract.
+* [Qwen4 MoE cache eviction trace and tuning bounds](qwen4-moe-cache-20261204.md) -- native policy, paired CPU-share results, context-aware allocation fix, CPU/heap review and selected 256k profile.
 
 * [Qwen4-35B-A3B setup and tuning, 4 December 2026](qwen4-35b-a3b-20261204.md).
 

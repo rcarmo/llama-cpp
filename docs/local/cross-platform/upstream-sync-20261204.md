@@ -34,7 +34,7 @@ Run retained upstream binary `~/.local/lib/llama-cpp/017c3a785bf2` and the merge
 
 Use four coding warmups then four measured 256-token coding answers per arm. Deep-context comparison uses the same fixed archive and 256-token response in both binaries. Its instruction differs from the earlier short-answer retrieval probe, so report actual token counts and keep historical prefill figures contextual rather than silently treating them as byte-identical workloads. JSON/arithmetic smoke tests run in every arm. `tools/local/compare-merged-qwen4.sh` owns transient units/scratch and restores the verified service after a normal completion or ordinary candidate failure; a GPU safety fault requires inspection instead of automatic restart.
 
-Earlier selected-profile results were 52.66 and 52.36 tok/s; a later same-profile retained-binary control was 53.23 tok/s. The historical 36149-token short-answer retrieval was 443.83 tok/s prefill on MTP1 and 449.61 on the recipe control; its seven-token answer is too short to establish a reliable deep decode rate. Current matched comparisons, CPU/allocation profiling, GPU-operator results and any regressions are pending below.
+Earlier selected-profile results were 52.66 and 52.36 tok/s; a later same-profile retained-binary control was 53.23 tok/s. The historical 36149-token short-answer retrieval was 443.83 tok/s prefill on MTP1 and 449.61 on the recipe control; its seven-token answer is too short to establish a reliable deep decode rate. The completed matched comparisons, CPU/allocation profiling, GPU-operator results and regressions are recorded below.
 
 ## Completion gate and residual
 
@@ -80,6 +80,11 @@ The largest peak remains the same worst-case scheduler reserve (1.28 GB merged p
 Raw captures, benchmark replies/telemetry, matching disposable builds and probe logs are removed after the current analysis. Retain this report, reproduction scripts, verified model assets and intentional installed runtime binaries. No Strata model was executed, and the original 256k/MTP startup failure is not presented as a larger-context success.
 
 
-## Retained runtime and publication state
+## Original retained runtime and publication state
 
-The tested candidate is retained as an explicit opt-in runtime asset at `~/.local/lib/llama-cpp/merged-tree-51a025a7/`, corresponding to the tested core tree above. Its embedded build identifier still describes the pre-commit `aa4f4261d-dirty` merge build; the directory/manifest records the actual tested tree and later source checkpoint. Use the launcher with an explicit QW_BIN only for a newly authorised experiment. The ordinary service still uses `017c3a785bf2`; no candidate promotion or Strata execution occurred. All matching disposable test binaries/build trees and raw diagnostic data are removed after recording this report.
+The tested candidate is retained as an explicit opt-in runtime asset at `~/.local/lib/llama-cpp/merged-tree-51a025a7/`, corresponding to the tested core tree above. Its embedded build identifier still describes the pre-commit `aa4f4261d-dirty` merge build; the directory/manifest records the actual tested tree and later source checkpoint. Use the launcher with an explicit QW_BIN only for a newly authorised experiment. At this original publication checkpoint the service used `017c3a785bf2`; the subsequent selected fixed runtime is recorded below. No Strata execution occurred. All matching disposable test binaries/build trees and raw diagnostic data are removed after recording this report.
+
+
+## Subsequent cache qualification and runtime selection
+
+Rui subsequently requested the context-aware cache fix and selected the longer profile. The [cache assessment](../rtx3060/qwen4-moe-cache-20261204.md#near-window-retrieval-and-selected-deployment) records fixed core a039c5a7d, 16 linked tests, three equal-coverage pairs, CPU/heap review and successful old/fixed 250096-token retrieval. The active runtime is `/home/agent/.local/lib/llama-cpp/context-a039c5a7d`, 262144/q8/MTP1, 2531 MiB cache and share 0.95; the original engines/profile are retained. The change recovers 68 MiB without reducing active slots. Latency changes are small and variable; the historical 25.262 tok/s episode remains unexplained. Fresh browser verification is unavailable, while LAN/context/mapping and valid-certificate HTTPS arithmetic checks pass. Strata follow-up is deferred under the final llama.cpp-only publication request.

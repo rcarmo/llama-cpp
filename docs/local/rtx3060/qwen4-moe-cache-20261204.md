@@ -1,8 +1,8 @@
 # Qwen4 MoE cache: eviction trace and tuning bounds
 
-The current 5300 MiB Qwen4 expert cache reaches about 84% hit rate on repeated coding, then falls to 70% after a coding-to-document transition. Its policy is frequency-class LRU with frequency-based admission. Paired runtime tests of 0.90 and 0.98 against 0.95 are now complete: neither improved latency, so keep 0.95. Fixed-route replay does not establish a universal best eviction policy or a speedup.
+The original 5300 MiB Qwen4 expert cache reaches about 84% hit rate on repeated coding, then falls to 70% after a coding-to-document transition. Its policy is frequency-class LRU with frequency-based admission. Paired runtime tests of 0.90 and 0.98 against 0.95 are now complete: neither improved latency, so keep 0.95. Fixed-route replay does not establish a universal best eviction policy or a speedup.
 
-Measured 4 December 2026 on the six-vCPU i7-12700 VM / RTX 3060 12 GiB. Keep the existing 100 W and 1200 MHz GPU controls, q8 KV, 131072 context, MTP1/draft ubatch 64, main ubatch 1024, six compute threads and GOMP_SPINCOUNT=1000. The ordinary service remains on upstream binary `017c3a785bf2`. The merged candidate is the preserved core tree `51a025a7` published in source checkpoint `eec5cc4e9`.
+Measured 4 December 2026 on the six-vCPU i7-12700 VM / RTX 3060 12 GiB. Keep the existing 100 W and 1200 MHz GPU controls, q8 KV, 131072 context, MTP1/draft ubatch 64, main ubatch 1024, six compute threads and GOMP_SPINCOUNT=1000. Those initial measurements used upstream binary `017c3a785bf2`; the selected 256k deployment is recorded below. The merged candidate is the preserved core tree `51a025a7` published in source checkpoint `eec5cc4e9`.
 
 ## Why Inkling settings do not transfer
 
@@ -101,7 +101,7 @@ Counterfactual replays kept identical routing and byte budgets:
 - Injecting a full-prompt clock advance at the start of document phases was slightly worse. This defined counterfactual is not a tested runtime/global-time aging implementation. Do not flush or age the cache merely because bulk prefill bypasses admission.
 - Cutting cache from 5300 to 3800 MiB increased CPU-work about 44% repeated / 26% mixed; at 2800 MiB it rose about 85% / 49%. These are fixed-route work increases, not proportional latency predictions. They argue against blindly trading away expert-cache space for more context.
 
-The current 5300 MiB is a validated operating point, not a measured physical maximum. Higher budgets need guarded long-prompt and near-window memory checks. The initial 256k/MTP attempt at 3500 MiB cache failed at startup. A subsequent, separately bounded 2600 MiB-cache profile loaded and retrieved three facts from 178796 uncached tokens; see the [opt-in larger profile](qwen4-35b-a3b-20261204.md#opt-in-256k-context-validated-4-december-2026). It retains q8 target KV/MTP1, gives about 44.7 tok/s short decode, and does not replace the faster 131k default. The whole 256k window is not qualified.
+The original 5300 MiB is a validated operating point, not a measured physical maximum. Higher budgets need guarded long-prompt and near-window memory checks. The initial 256k/MTP attempt at 3500 MiB cache failed at startup. A subsequent, separately bounded 2600 MiB-cache profile loaded and retrieved three facts from 178796 uncached tokens; see the [opt-in larger profile](qwen4-35b-a3b-20261204.md#opt-in-256k-context-validated-4-december-2026). It retains q8 target KV/MTP1, gives about 44.7 tok/s short decode, and does not replace the faster 131k default. The whole 256k window is not qualified.
 
 ## Paired runtime result
 
@@ -153,18 +153,40 @@ The reusable sources are under `tools/local/cache/`. Source `tools/local/env.sh`
 
 After analysis, raw routing/event traces, captured replies, telemetry, screen outputs, matching replay binaries/includes, temporary fixtures and disposable logs are deleted. Retain the source helpers and these concise measurements. Installed engines, verified weights, production configuration and the separate Strata assets remain unchanged.
 
-## Context-aware allocation implementation (in progress)
+## Context-aware allocation implementation
 
 Rui requested implementation, longer-context deployment, merge/publication, then a fresh Strata check. The implementation reuses the established normal-context trunk boundary from `src/llama-model.cpp` memory filtering: appended NextN heads are excluded only for DEFAULT contexts with a non-empty trunk and no router-layer exception. MTP/unknown contexts, router-style NextN models, all-NextN models and ordinary no-head models retain conservative coverage. Filtering occurs before expert grouping and host-byte budget accumulation. Eviction, admission, quantisation, CPU share and tensor contents are unchanged.
 
-Prior-feature reuse review (source review preceded the patch; this record accompanies the initial predicate test):
+### Prior-feature reuse checklist
 
-- Feature: normal-context trunk/NextN allocation rules. Source: `src/llama-model.cpp`, `llama_hparams::n_layer`. Status: adapted in `llama_moe_cache_layer_is_active` and the constructor. Evidence: target/trunk/router/all-NextN/unknown-context unit cases pass; real allocation trace validation pending.
-- Feature: existing ClassLRU and byte-proportional grouping. Source: `src/llama-moe-cache.cpp`. Status: retained unchanged; only eligible membership changes. Evidence: native source/replay assessment above; fixed-build benchmark pending.
-- Feature: isolated cache trace, paired benchmarks and source-frozen profile tooling. Source: `tools/local/cache`, runner b25ac011b and the preserved merged-tree-51a025a7 runtime. Status: reused as controls, with a new fixed allocation candidate. Evidence: regression, CPU/allocation and 256k deployment validation pending.
-- Feature: conservative speculative-context isolation. Source: `common_base_params_to_speculative` disables the drafter cache. Status: retained; no cross-context bank sharing or runtime layer-switch assumption added. Evidence: MTP context predicate retains all model layers; no mutable cache is shared.
+Source review preceded the patch; its written record accompanied the initial predicate test. Final checks are recorded here.
 
-At the same requested MiB budget the removed group's budget is redistributed among active groups; it is not automatically a reduction in total VRAM. A lower-budget fixed profile must preserve the useful active slot counts to demonstrate the avoided allocation as free headroom. The intended 256k comparison uses baseline 2600 MiB versus the fixed profile's minimum equal-coverage budget, determined from actual allocation headers. No source speedup or deployment is claimed until those measurements complete.
+- [x] Feature: normal-context trunk/NextN allocation rules.
+  - Source: `src/llama-model.cpp`, `llama_hparams::n_layer`.
+  - Applicability: distinguish target trunk from appended heads without breaking router/all-NextN models.
+  - Status: adapted.
+  - Implementation: `llama_moe_cache_layer_is_active` and constructor filtering before grouping/budgeting.
+  - Evidence: context/trunk/router/all-NextN unit cases and actual old/fixed MCT1 headers pass.
+- [x] Feature: native ClassLRU and byte-proportional grouping.
+  - Source: `src/llama-moe-cache.cpp`, earlier native replay assessment.
+  - Applicability: preserve proven eviction/admission and hardware/quantisation layout handling.
+  - Status: applied unchanged; eligible membership alone changes.
+  - Implementation: existing group allocator and policy, with CPU share 0.95.
+  - Evidence: equal active slots/layouts, three paired benchmarks, fixed-prefix numeric probes and near-window retrieval pass.
+- [x] Feature: isolated tracing, paired comparison, profiling and rollback helpers.
+  - Source: `tools/local/cache`, `tools/local/compare-merged-qwen4.sh`, `tools/local/{heap-run,perf-qwen4}.sh`.
+  - Applicability: compare a frozen engine against the retained merged baseline with project-owned scratch.
+  - Status: adapted.
+  - Implementation: allocation/probability probes, matched captures, bounded context parameters and read-only readiness barrier.
+  - Evidence: 16 linked regressions, three pairs, matched CPU/heap review, two 250096-token retrievals and mocked refusal/readiness tests pass.
+- [x] Feature: speculative-context isolation.
+  - Source: `common_base_params_to_speculative` disables the drafter cache.
+  - Applicability: avoid assuming target and drafter use the same layers or may share mutable banks.
+  - Status: applied unchanged.
+  - Implementation: MTP/unknown contexts retain conservative cache coverage; no cross-context bank sharing.
+  - Evidence: MTP predicate coverage, strict/MTP handoff regression cases and actual MTP1 validation pass.
+
+At the same requested MiB budget the removed group's budget is redistributed among active groups; it is not automatically a reduction in total VRAM. A lower-budget fixed profile must preserve the useful active slot counts to demonstrate the avoided allocation as free headroom. The 256k comparison uses baseline 2600 MiB versus fixed 2531 MiB, confirmed by actual allocation headers. The verified benefit is headroom; small, variable latency changes do not establish a robust source speedup.
 
 ### Equal-coverage allocation and paired measurements
 
@@ -182,7 +204,7 @@ Three fresh-process pairs ran in old/new, new/old, old/new order on 4 December, 
 
 Median paired changes are +1.893% short and +1.307% deep. The first pair's short CPU time rose from 17.255 to 17.965 aggregate seconds (+4.115%); the other pairs fell from 17.875 to 17.470 and 17.955 to 17.100 seconds. These small, variable latency changes do not establish a robust source speedup. The verified benefit is lower allocation with unchanged active capacity. All 18 document/numeric/JSON checks passed. Across the 24 paired fixed-prefix probes, all ten reported alternatives overlapped and observed mean/max absolute log-probability error was zero at API precision (240 aligned values); no generated-output hash or text-equality gate was used.
 
-Peak sampled VRAM fell consistently from 11563 to 11495 MiB, increasing minimum free memory from 725 to 793 MiB. Peak temperature was 58 C overall and 55 C in the fixed arms. Process high-water RSS was about 27.24-27.25 GiB. There were no safety aborts, timeouts or new kernel GPU faults. CPU/heap review and the old/fixed near-window retrieval check are running next; deployment remains unchanged until those checks finish. The earlier isolated 131k deep-decode outlier remains unexplained.
+Peak sampled VRAM fell consistently from 11563 to 11495 MiB, increasing minimum free memory from 725 to 793 MiB. Peak temperature was 58 C overall and 55 C in the fixed arms. Process high-water RSS was about 27.24-27.25 GiB. There were no safety aborts, timeouts or new kernel GPU faults. CPU/heap review and the old/fixed near-window retrieval check subsequently passed, and the longer profile was selected. The earlier isolated 131k deep-decode outlier remains unexplained.
 
 ### CPU and allocation review
 
@@ -192,4 +214,22 @@ Heaptrack allocation histories covered startup and the same three responses. Pos
 
 The ranked allocation sites are unchanged: scheduler reserve (629.32 MB startup and 589.71 MB re-reserve paths), CUDA module/graph setup, then vocabulary map/BPE initialisation (300059 leading map allocations, including 248320 main-vocabulary entries). The existing [scheduler/driver/tokenizer assessment](../../../tools/local/README.md#allocation-diagnostic) explains these bounded startup costs and their follow-ups. The constructor fix removes the measured unused GPU bank without reducing graph bounds, changing tokenisation or disabling graph reuse. CPU and host allocation measurements show no new material outlier. Raw captures and disposable analysis listings were removed after this review; the matching build remains only for near-window qualification and installation.
 
-The first near-window controller preflight raced the restored Type=exec service's HTTP readiness. It failed before GPU ownership or any long request; only config/error files were created. An explicit read-only health barrier now precedes the idle check and recomputes the remaining deadline. Mocked tests cover delayed readiness followed by a busy refusal, permanent loading, existing output and expired deadlines; none call unit/process controls before ownership. The diagnosed failed scratch was removed. Fresh old/fixed 8100-record probes are running; their actual token count, retrieval result and deployment status are recorded separately when complete.
+The first near-window controller preflight raced the restored Type=exec service's HTTP readiness. It failed before GPU ownership or any long request; only config/error files were created. An explicit read-only health barrier now precedes the idle check and recomputes the remaining deadline. Mocked tests cover delayed readiness followed by a busy refusal, permanent loading, existing output and expired deadlines; none call unit/process controls before ownership. The diagnosed failed scratch was removed. Fresh old/fixed 8100-record probes subsequently passed as recorded below.
+
+
+### Near-window retrieval and selected deployment
+
+Both fresh processes processed **250096 uncached input tokens**, 95.40% of the configured 262144-token window, and returned all three independently known codes: ROSE=184625, ORCHID=739241, CEDAR=685130. The facts were placed at records 810, 4050 and 7290 of 8100. Both numeric/JSON preflight checks also passed. Each owned model arm had a 900-second limit, 44 GiB memory ceiling and the existing 72 C / 640 MiB free-VRAM guards. No GPU controls changed.
+
+| Near-window profile | Prefill tok/s | Request wall s | Peak VRAM MiB | Minimum free MiB | Peak C | Peak sampled RSS GiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline 2600 MiB | 417.846 | 600.230 | 11495 | 793 | 59 | 23.650 |
+| Fixed 2531 MiB | 417.983 | 600.044 | 11427 | 861 | 56 | 23.648 |
+
+Prefill differs by 0.033%, effectively unchanged in this single pair. Each answer has only 38 tokens; its roughly 23 tok/s line is not a robust deep-decode benchmark and does not explain the earlier isolated 131k slowdown. Both contexts logged the same small shutdown warning: draft compute buffer 187.1218 MiB versus the initial 184.5000 MiB estimate. The scheduler records the reserve estimate and permits checked graph allocation at runtime; this 2.6218 MiB growth is included in the observed memory envelope, with no allocation error or safety fault.
+
+Rui selected longer context over the roughly 53 tok/s short-profile rollback. The enabled service now uses `/home/agent/.local/lib/llama-cpp/context-a039c5a7d/`, 262144 context, q8 target KV, MTP1/draft ubatch 64, unchanged draft KV, 2531 MiB cache, CPU share 0.95 and GOMP_SPINCOUNT=1000. The installed native executable/libraries are mapped from the durable release directory, not disposable build scratch. The previous 131k/5300 MiB environment is retained at `/home/agent/.config/llama-cpp/qwen4-rollback-131k.env`, with its original engine explicitly pinned; both older installed engines remain available.
+
+Deployment checks passed LAN health, reported n_ctx=262144, valid-certificate tailnet HTTPS health and arithmetic inference (391). The answer used a Markdown JSON fence; stripping that wrapper validated the expected object. A fresh browser rerun was unavailable because the expected WebKit executable was absent. The embedded UI remains built, and earlier browser checks apply to the earlier deployment only. There was no browser installation or further tuning. LAN binding, tailnet-only HTTPS port 8444, existing port 8443, disabled public Funnel and disabled MCP proxy are unchanged.
+
+The full 262144-token window, 1M native window, vision, tool use and concurrent sessions remain unqualified. Strata follow-up is deferred under Rui's final instruction to complete llama.cpp documentation, merge and push. Raw near-window replies/telemetry, failed probes, matching disposable builds and logs are disposed after recording these conclusions; source, verified models, installed release assets and rollback configuration are retained.
