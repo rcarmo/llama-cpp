@@ -1,6 +1,6 @@
 # Qwen4 MoE cache: eviction trace and tuning bounds
 
-The current 5300 MiB Qwen4 expert cache reaches about 84% hit rate on repeated coding, then falls to 70% after a coding-to-document transition. Its policy is frequency-class LRU with frequency-based admission. The useful next runtime tests are CPU shares 0.90 and 0.98 against 0.95. Fixed-route replay does not establish a universal best eviction policy or a speedup.
+The current 5300 MiB Qwen4 expert cache reaches about 84% hit rate on repeated coding, then falls to 70% after a coding-to-document transition. Its policy is frequency-class LRU with frequency-based admission. Paired runtime tests of 0.90 and 0.98 against 0.95 are now complete: neither improved latency, so keep 0.95. Fixed-route replay does not establish a universal best eviction policy or a speedup.
 
 Measured 4 December 2026 on the six-vCPU i7-12700 VM / RTX 3060 12 GiB. Keep the existing 100 W and 1200 MHz GPU controls, q8 KV, 131072 context, MTP1/draft ubatch 64, main ubatch 1024, six compute threads and GOMP_SPINCOUNT=1000. The ordinary service remains on upstream binary `017c3a785bf2`. The merged candidate is the preserved core tree `51a025a7` published in source checkpoint `eec5cc4e9`.
 
@@ -101,11 +101,41 @@ Counterfactual replays kept identical routing and byte budgets:
 - Injecting a full-prompt clock advance at the start of document phases was slightly worse. This defined counterfactual is not a tested runtime/global-time aging implementation. Do not flush or age the cache merely because bulk prefill bypasses admission.
 - Cutting cache from 5300 to 3800 MiB increased CPU-work about 44% repeated / 26% mixed; at 2800 MiB it rose about 85% / 49%. These are fixed-route work increases, not proportional latency predictions. They argue against blindly trading away expert-cache space for more context.
 
-The current 5300 MiB is a validated operating point, not a measured physical maximum. Higher budgets need guarded long-prompt and near-window memory checks. The untested 256k/MTP attempt still failed at startup, and this work does not qualify a larger window.
+The current 5300 MiB is a validated operating point, not a measured physical maximum. Higher budgets need guarded long-prompt and near-window memory checks. The initial 256k/MTP attempt at 3500 MiB cache failed at startup. A subsequent, separately bounded 2600 MiB-cache profile loaded and retrieved three facts from 178796 uncached tokens; see the [opt-in larger profile](qwen4-35b-a3b-20261204.md#opt-in-256k-context-validated-4-december-2026). It retains q8 target KV/MTP1, gives about 44.7 tok/s short decode, and does not replace the faster 131k default. The whole 256k window is not qualified.
 
-## Proposed bounded runtime contract
+## Paired runtime result
 
-This next phase requires agreement before execution; it has not started.
+Rui approved continuation of the bounded plan. Runner checkpoint `b25ac011b` froze source/harness hashes and the CLI-only protocol before execution. The exclusive campaign ran from 19:50:22 to 20:21:02 UTC, within its 20:35:21 deadline. All 12 primary arms completed; neither candidate reached the predeclared 5% selection threshold, so the conditional held-out promotion runs were correctly skipped. No production default changed.
+
+Each primary metric covers four post-warmup coding answers, one 36165-token document answer and two coding returns: 1792 scored output tokens per arm. Correctness passed in every arm: 24 separate numeric/JSON checks and 12 timed retrieval checks, 36/36. This is bounded smoke coverage, not general model-quality certification. Controls are fresh-process paired 0.95 runs on the same merged binary; source and resource settings do not vary with the CPU share.
+
+| Candidate share | Pair order | Control decode ms | Candidate decode ms | Candidate gain |
+| --- | --- | ---: | ---: | ---: |
+| 0.90 | baseline/candidate | 35737.166 | 36462.632 | -2.030% |
+| 0.90 | candidate/baseline | 35220.566 | 36459.610 | -3.518% |
+| 0.90 | baseline/candidate | 35331.927 | 35846.957 | -1.458% |
+| 0.98 | candidate/baseline | 35700.302 | 36065.681 | -1.023% |
+| 0.98 | baseline/candidate | 34848.789 | 35575.289 | -2.085% |
+| 0.98 | candidate/baseline | 35264.416 | 35227.310 | +0.105% |
+
+0.90 was **2.030% slower at the median**, an additional 725.466 ms of scored decode; 0.98 was **1.023% slower**, an additional 365.379 ms. No setting is selected. Keep **0.95** for the measured operating profile. This is a local result over the tested shares, not proof that 0.95 is universally optimal or that a finer sweep would never differ.
+
+Median paired secondary changes versus 0.95:
+
+| Candidate | Scored request wall | Whole-request process CPU | Coding decode | Deep decode | Deep prefill | Return-to-code decode |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.90 | +0.66% | -0.32% | +1.72% | +3.14% | +0.46% | +2.65% |
+| 0.98 | +2.35% | +5.46% | +1.18% | +4.53% | +2.96% | +0.34% |
+
+Replay's lower expert-work proxy for 0.90 did not yield lower measured latency or material total CPU savings. The 0.98 upload reduction did not compensate for its other costs. These observations justify keeping the current balance; they do not prove which internal wait/copy component caused every secondary difference. In particular, bulk prefill bypasses mutable-cache admission, and its measured variation must not be attributed directly to the CPU miss-share formula.
+
+Peak sampled GPU temperature was 59 C, VRAM 11537 MiB and minimum free VRAM 751 MiB. Peak sampled process RSS was 26.26 GiB. Model-unit cgroup peaks were roughly 4.2-4.3 GiB; these account charged memory and are not whole-process RSS because already-cached/shared model pages can be charged elsewhere. The 44 GiB cgroup ceilings and per-arm time/task limits were enforced. There were no monitor errors, safety aborts, new kernel GPU faults, correctness failures or timeouts. The slowest of the 84 scored 256-token answers was 38.41 tok/s; the original 25.26 episode did not recur and remains unexplained. No source fix for that event is claimed.
+
+The older service was restored after the campaign. The earlier, separately authorised larger-context question was probed inside the unused part of the same quiet-window deadline and passed the bounded retrieval check. Its different cache/context settings are not pooled with these CPU-share results. No eviction-code change or automatic promotion is part of this campaign.
+
+## Approved bounded runtime contract
+
+The executed protocol was:
 
 - Engine/model fixed to merged candidate `eec5cc4e9` / tested core tree `51a025a7`, pinned UD-Q4_K_M assets, 5300 MiB cache, q8 KV, 131072 context, MTP1 and existing GPU/thread settings. Only CPU-share values 0.90 / 0.95 / 0.98 vary. No runtime eviction-code or production-default edits.
 - Maximum 45 minutes of exclusive GPU use from the approved start. Three alternating baseline/candidate pairs for each non-baseline share: at most 12 primary arms. If a candidate wins, at most six held-out arms (three further pairs) to confirm it; otherwise stop. No unrecorded retries or unresolved-job replay.

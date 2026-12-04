@@ -123,3 +123,8 @@ Final deployment check: normal service restarted with diagnostic overrides remov
 ## Full fork integration benchmark
 
 See [4 December merge qualification](../../docs/local/cross-platform/upstream-sync-20261204.md) for all six old/new process arms, unchanged settings, GPU operator checks and merged CPU/allocation analysis. Short throughput is equivalent; one merged deep-decode arm slowed to 25.26 tok/s and was not reproduced in reverse order. It remains unexplained and is retained in all aggregates. Publication/promotion is held for owner acceptance or further diagnosis. This does not change the active older service or certify near-full 131k context, 256k context or Strata execution.
+
+
+## Optional larger context
+
+The [opt-in 256k profile](../../docs/local/rtx3060/qwen4-35b-a3b-20261204.md#opt-in-256k-context-validated-4-december-2026) uses QW_CONTEXT=262144, QW_MOE_CACHE_MIB=2600, CPU share 0.95 and MTP1 with unchanged q8 target KV. It passed a 178796-token uncached three-fact retrieval and the short numeric checks. Short decode was 44.7 tok/s versus around 53 for the normal profile. See `qwen4-256k.env.example`; nothing enables it automatically. Production remains 131k/5300 MiB/0.95 on the older binary.
