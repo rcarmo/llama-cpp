@@ -23,6 +23,10 @@ The main goal of `llama.cpp` is to enable LLM (and MLLM) inference with minimal 
 
 The `llama.cpp` project is built on top of the [ggml](https://github.com/ggml-org/ggml) library.
 
+## Fork-local deployment
+
+- [Qwen4-35B-A3B on an RTX 3060 12 GiB](docs/local/rtx3060/qwen4-35b-a3b-20261204.md): build, model assets, LAN/HTTPS UI, systemd setup, measured tuning and remaining hotspots.
+
 ## Quick start
 
 A few options to get `llama.cpp` installed on your machine:

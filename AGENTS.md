@@ -248,3 +248,27 @@ Chat template and parser:
 
 Testing:
 - [Slice model](skills/slice-model/SKILL.md) - build a small slice (few layers/experts) of a big HF model without downloading the full weights, to test conversion and inference
+
+## Local CUDA deployment
+
+Canonical project name: `llama-cpp`. Local-only build and serving helpers are in
+`tools/local/`. No upstream source patches are needed. Do not commit or push this
+host configuration without approval.
+
+Resolve scratch with `tools/local/project-tmp.sh` before running tools. Local use
+prefers `/workspace/tmp/llama-cpp`; CI uses RUNNER_TEMP, original inherited TMPDIR,
+then platform temp, always with `/llama-cpp` appended. Portable fallback is
+`/tmp/llama-cpp`. PROJECT_TMP_BASE may select an absolute base; the compatible
+PROJECT_TMP_ROOT must be an absolute project-named root. Both must agree if set;
+invalid overrides fail. The vendored resolver validates ownership and symlinks.
+
+Layout: cache/{ccache,cuda,huggingface}, build/cuda, tests, logs, runs/<purpose>/<id>.
+Export TMPDIR/TMP/TEMP to tests, CCACHE_DIR to cache/ccache, CUDA_CACHE_PATH to
+cache/cuda, HF_HOME to cache/huggingface, and disable Python bytecode. The local
+Makefile uses the same configuration. Build output is disposable; `make clean`
+only removes its build/cuda tree after confirming no project service is active.
+Do not remove data in use. Delete completed disposable logs and test captures after
+analysis; retain concise measurements in tools/local/README.md. Installed serving
+binaries live outside scratch in the user's local lib directory and are release
+assets. Verified model files in /workspace/models (or QW_MODEL_DIR) are durable
+assets; never delete them during scratch cleanup.
