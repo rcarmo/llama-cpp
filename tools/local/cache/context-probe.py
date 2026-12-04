@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """One context-capacity probe within the remaining original quiet-window deadline; no default edits."""
 import datetime,json,os,pathlib,re,signal,subprocess,sys,threading,time,urllib.request
-REPO=pathlib.Path(__file__).resolve().parents[3];ROOT=pathlib.Path(os.environ['PROJECT_TMP_ROOT']);RUN=ROOT/'runs/context-q8-262144';UNIT='llama-qwen4-context-arm';SAFE=True;STOP=threading.Event();CLIENT=None
+REPO=pathlib.Path(__file__).resolve().parents[3];ROOT=pathlib.Path(os.environ['PROJECT_TMP_ROOT']);RUN=ROOT/'runs/context-q8-262144';UNIT='llama-qwen4-context-arm';SAFE=True;OWNED_GPU=False;CREATED_RUN=False;STOP=threading.Event();CLIENT=None
 class ProbeStop(Exception):pass
 def halt(*_):raise ProbeStop('Probe cancelled or deadline reached')
 def run(args,**kw):return subprocess.check_output(args,text=True,timeout=10,**kw).strip()
@@ -28,15 +28,17 @@ def monitor(pid,since):
    STOP.wait(1)
 
 def main():
- global CLIENT
+ global CLIENT,OWNED_GPU,CREATED_RUN
  contract=json.loads((ROOT/'runs/cache-runtime-20261204/contract.json').read_text());deadline=datetime.datetime.fromisoformat(contract['deadline']);remaining=(deadline-datetime.datetime.now(datetime.timezone.utc)).total_seconds()
  if remaining<540:raise ProbeStop('Insufficient remaining quiet window for a guarded context probe')
  limit=min(720,int(remaining)-90)
  if RUN.exists():raise ProbeStop('Existing probe output: inspect, never automatically rerun')
  RUN.mkdir(parents=True,mode=0o700)
+ CREATED_RUN=True
  cfg={'context':262144,'cache_mib':2600,'cpu_share':.95,'target_kv':'q8_0','draft_settings':'MTP1, unchanged draft KV defaults','limit_seconds':limit,'quiet_deadline':contract['deadline'],'rows':5800,'promote':False}
  (RUN/'config.json').write_text(json.dumps(cfg,indent=2))
  with urllib.request.urlopen('http://192.168.1.208:8112/metrics',timeout=5)as r:assert '\nllamacpp:requests_processing 0\n'in'\n'+r.read().decode()
+ OWNED_GPU=True
  subprocess.run(['systemctl','--user','stop','llama-qwen4'],check=True)
  since=datetime.datetime.now(datetime.timezone.utc).isoformat()
  env={'PROJECT_TMP_ROOT':str(ROOT),'QW_BIN':str(pathlib.Path.home()/'.local/lib/llama-cpp/merged-tree-51a025a7'),'QW_CONTEXT':'262144','QW_MOE_CACHE_MIB':'2600','QW_MOE_CACHE_SHARE':'0.95','QW_DRAFT_N':'1','QW_PROFILE':'default','QW_HOST':'127.0.0.1','QW_PORT':'8113','QW_THREADS':'6','QW_THREADS_BATCH':'6','GOMP_SPINCOUNT':'1000','LD_PRELOAD':'','QW_LAUNCHER':'','LLAMA_MOE_CACHE_TRACE':''}
@@ -83,13 +85,15 @@ def main():
 for sig in (signal.SIGINT,signal.SIGTERM):signal.signal(sig,halt)
 try:main()
 except BaseException as e:
- if RUN.exists():(RUN/'failed-or-interrupted.json').write_text(json.dumps({'error':str(e),'success':False}))
+ if CREATED_RUN:(RUN/'failed-or-interrupted.json').write_text(json.dumps({'error':str(e),'success':False}))
  print('Probe stopped:',e,flush=True)
+ raise
 finally:
  STOP.set()
- if CLIENT is not None and CLIENT.poll()is None:
-  os.killpg(CLIENT.pid,signal.SIGTERM)
-  try:CLIENT.wait(timeout=10)
-  except subprocess.TimeoutExpired:os.killpg(CLIENT.pid,signal.SIGKILL);CLIENT.wait()
- subprocess.run(['systemctl','--user','stop',UNIT],timeout=60,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
- if SAFE:subprocess.run(['systemctl','--user','start','llama-qwen4'],check=True)
+ if OWNED_GPU:
+  if CLIENT is not None and CLIENT.poll()is None:
+   os.killpg(CLIENT.pid,signal.SIGTERM)
+   try:CLIENT.wait(timeout=10)
+   except subprocess.TimeoutExpired:os.killpg(CLIENT.pid,signal.SIGKILL);CLIENT.wait()
+  subprocess.run(['systemctl','--user','stop',UNIT],timeout=60,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+  if SAFE:subprocess.run(['systemctl','--user','start','llama-qwen4'],check=True)

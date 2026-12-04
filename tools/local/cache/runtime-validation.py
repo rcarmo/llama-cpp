@@ -6,7 +6,7 @@ ROOT=pathlib.Path(os.environ['PROJECT_TMP_ROOT']);RUN=ROOT/'runs/cache-runtime-2
 BIN=pathlib.Path.home()/'.local/lib/llama-cpp/merged-tree-51a025a7'
 URL='http://127.0.0.1:8113';UNIT='llama-qwen4-share-arm'
 DEADLINE=time.monotonic()+2700
-CLIENT=None;SAFE=True;MONITOR=None;STOP=threading.Event()
+CLIENT=None;SAFE=True;OWNED_GPU=False;CREATED_RUN=False;MONITOR=None;STOP=threading.Event()
 class StopCampaign(Exception):pass
 def cmd(args,**kw):
     kw.setdefault('timeout',10)
@@ -136,9 +136,10 @@ def pair(stage,index,share,reverse):
     save(RUN/f'{stage}-{index}-pair.json',result);event('pair-complete',share=share,stage=stage,index=index,gain_pct=result['gain_pct']);return result
 
 def main():
-    global INPUT_HASHES,MODEL_STATS
+    global INPUT_HASHES,MODEL_STATS,OWNED_GPU,CREATED_RUN
     if RUN.exists():raise StopCampaign('Run directory exists; inspect/join prior work, never replay automatically')
     RUN.mkdir(mode=0o700,parents=True)
+    CREATED_RUN=True
     INPUT_HASHES=hashes();MODEL_STATS=model_stats()
     assert (BIN/'llama-server').exists()and len(MODEL_STATS)==2
     contract={'source_checkpoint':cmd(['git','rev-parse','HEAD'],cwd=REPO),'engine_checkpoint':'eec5cc4e9','engine_core_tree':'51a025a7dcf9f2762494178100fd5983d8eaefb4','deadline':(datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(minutes=45)).isoformat(),'max_primary_arms':12,'max_heldout_arms':6,'per_arm_seconds':240,'cgroup_memory_bytes':44*1024**3,'minimum_free_gpu_mib':640,'maximum_gpu_celsius':72,'input_sha256':INPUT_HASHES,'model_stats':MODEL_STATS,'metric':'sum native decode milliseconds for 1792 scored output tokens','minimum_paired_improvement_pct':5,'repetitions':3,'configurations':[.90,.95,.98],'no_automatic_promotion':True,'recorder':'per-pair predeclared CLI-settings protocol; controls are integrated into alternating pairs, not extra baseline arms'}
@@ -150,6 +151,7 @@ def main():
     assert '\nllamacpp:requests_processing 0\n'in'\n'+metrics
     for name in ['llama-qwen4-cache-trace','llama-qwen4-cache-heldout','llama-qwen4-merge-compare']:
         if subprocess.run(['systemctl','--user','is-active','--quiet',name]).returncode==0:raise StopCampaign('Other owned GPU work active')
+    OWNED_GPU=True
     subprocess.run(['systemctl','--user','stop','llama-qwen4'],check=True)
     evaluations=[]
     try:
@@ -164,7 +166,7 @@ def main():
             winner['heldout_median_gain_pct']=statistics.median(p['gain_pct']for p in held);winner['heldout_pairs']=held
         save(RUN/'campaign-result.json',{'evaluations':evaluations,'status':'measured','default_changed':False})
     finally:
-        STOP.set();stop_arm()
+        STOP.set();stop_arm();OWNED_GPU=False
         if SAFE:subprocess.run(['systemctl','--user','start','llama-qwen4'],check=True)
         else:event('production-not-restarted',reason='GPU safety event requires inspection')
 
@@ -172,10 +174,11 @@ for sig in (signal.SIGTERM,signal.SIGINT):signal.signal(sig,halt)
 try:main()
 except BaseException as e:
     STOP.set()
-    try:stop_arm()
-    except Exception:pass
-    if SAFE:subprocess.run(['systemctl','--user','start','llama-qwen4'])
-    if RUN.exists():
+    if OWNED_GPU:
+        try:stop_arm()
+        except Exception:pass
+        if SAFE:subprocess.run(['systemctl','--user','start','llama-qwen4'])
+    if CREATED_RUN:
         try:save(RUN/'interrupted-or-failed.json',{'error':str(e),'type':type(e).__name__,'status':'failed-or-interrupted','results_are_not_zero':True})
         except FileExistsError:pass
     print(f'Campaign stopped: {e}',file=sys.stderr);raise
