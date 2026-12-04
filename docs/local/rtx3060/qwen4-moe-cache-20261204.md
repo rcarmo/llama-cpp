@@ -152,3 +152,16 @@ The reusable sources are under `tools/local/cache/`. Source `tools/local/env.sh`
 `build-replay.py` compiles the native policy or explicitly labelled offline half-life/LRU variants. MCT1 and event offsets are validated; the runner refuses unsupported externally scaled expert layouts instead of guessing. Replay CPU-share assumes the captured default CUDA offload threshold; none of these traces used a 32-token lookup batch. Observed timings are instrumentation diagnostics, not the primary validation campaign.
 
 After analysis, raw routing/event traces, captured replies, telemetry, screen outputs, matching replay binaries/includes, temporary fixtures and disposable logs are deleted. Retain the source helpers and these concise measurements. Installed engines, verified weights, production configuration and the separate Strata assets remain unchanged.
+
+## Context-aware allocation implementation (in progress)
+
+Rui requested implementation, longer-context deployment, merge/publication, then a fresh Strata check. The implementation reuses the established normal-context trunk boundary from `src/llama-model.cpp` memory filtering: appended NextN heads are excluded only for DEFAULT contexts with a non-empty trunk and no router-layer exception. MTP/unknown contexts, router-style NextN models, all-NextN models and ordinary no-head models retain conservative coverage. Filtering occurs before expert grouping and host-byte budget accumulation. Eviction, admission, quantisation, CPU share and tensor contents are unchanged.
+
+Prior-feature reuse review (source review preceded the patch; this record accompanies the initial predicate test):
+
+- Feature: normal-context trunk/NextN allocation rules. Source: `src/llama-model.cpp`, `llama_hparams::n_layer`. Status: adapted in `llama_moe_cache_layer_is_active` and the constructor. Evidence: target/trunk/router/all-NextN/unknown-context unit cases pass; real allocation trace validation pending.
+- Feature: existing ClassLRU and byte-proportional grouping. Source: `src/llama-moe-cache.cpp`. Status: retained unchanged; only eligible membership changes. Evidence: native source/replay assessment above; fixed-build benchmark pending.
+- Feature: isolated cache trace, paired benchmarks and source-frozen profile tooling. Source: `tools/local/cache`, runner b25ac011b and the preserved merged-tree-51a025a7 runtime. Status: reused as controls, with a new fixed allocation candidate. Evidence: regression, CPU/allocation and 256k deployment validation pending.
+- Feature: conservative speculative-context isolation. Source: `common_base_params_to_speculative` disables the drafter cache. Status: retained; no cross-context bank sharing or runtime layer-switch assumption added. Evidence: MTP context predicate retains all model layers; no mutable cache is shared.
+
+At the same requested MiB budget the removed group's budget is redistributed among active groups; it is not automatically a reduction in total VRAM. A lower-budget fixed profile must preserve the useful active slot counts to demonstrate the avoided allocation as free headroom. The intended 256k comparison uses baseline 2600 MiB versus the fixed profile's minimum equal-coverage budget, determined from actual allocation headers. No source speedup or deployment is claimed until those measurements complete.
