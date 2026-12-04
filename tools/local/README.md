@@ -122,7 +122,7 @@ Final deployment check: normal service restarted with diagnostic overrides remov
 
 ## Full fork integration benchmark
 
-See [4 December merge qualification](../../docs/local/cross-platform/upstream-sync-20261204.md) for all six old/new process arms, unchanged settings, GPU operator checks and merged CPU/allocation analysis. Short throughput is equivalent; one merged deep-decode arm slowed to 25.26 tok/s and was not reproduced in reverse order. It remains unexplained and is retained in all aggregates. Publication/promotion is held for owner acceptance or further diagnosis. This does not change the active older service or certify near-full 131k context, 256k context or Strata execution.
+See [4 December merge qualification](../../docs/local/cross-platform/upstream-sync-20261204.md) for all six old/new process arms, unchanged settings, GPU operator checks and merged CPU/allocation analysis. Short throughput is equivalent; one merged deep-decode arm slowed to 25.26 tok/s and was not reproduced in reverse order. It remains unexplained and is retained in all aggregates. Rui accepted the caveat for source publication and main eec5cc4e9 was pushed and verified; candidate promotion was not requested. This does not change the active older service or certify near-full 131k context or Strata execution. The later opt-in 256k capacity result is recorded separately below.
 
 
 ## Optional larger context

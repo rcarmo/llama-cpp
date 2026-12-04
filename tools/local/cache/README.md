@@ -26,3 +26,6 @@ All scratch is under the resolved canonical `llama-cpp` root: `build/qwen-cache*
 
 
 `runtime-validation.py` implements the approved finite CLI-setting campaign, not an unattended tuner. It freezes input hashes, caps primary/held-out arms, enforces an overall deadline and per-arm cgroup/safety limits, and keeps the older production configuration unchanged. Its fixed dated run directory refuses reuse: inspect any existing unit/results before resuming; never launch a second copy to replay uncertain work. The completed 4 December campaign found no winner and did not promote a setting. See the report for the exact results and limits.
+
+
+`test-refusal.py` is a CPU-only mocked regression: existing/expired runs must make no unit calls and must preserve terminal results. Run it before reusing controller code. The capacity helper's successful 256k probe is a separate experiment, not part of the CPU-share score; its data and the final faster-default decision are in the opt-in profile guide.
