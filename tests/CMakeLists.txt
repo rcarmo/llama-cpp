@@ -358,6 +358,8 @@ set_tests_properties(test-thread-safety PROPERTIES FIXTURES_REQUIRED test-downlo
 llama_build_and_test(test-arg-parser.cpp  LABEL behavior)
 llama_build_and_test(test-extra-buffer-override.cpp LABEL behavior)
 llama_build_and_test(test-vulkan-cpu-prefill.cpp LABEL behavior)
+llama_build_and_test(test-moe-cache-context.cpp LABEL behavior LINK ggml)
+target_include_directories(test-moe-cache-context PRIVATE ${PROJECT_SOURCE_DIR}/include)
 llama_build_and_test(test-quantize-target.cpp  LABEL "main behavior backend"  LINK llama)
 llama_build_and_test(test-model-resolution.cpp  LABEL behavior)
 llama_build_and_test(test-gemma-hybrid-session-policy.cpp LABEL behavior)

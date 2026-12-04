@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ggml-backend.h"
+#include "llama.h"
 
 #include <map>
 #include <memory>
@@ -8,6 +9,17 @@
 
 struct llama_model;
 struct llm_graph_context;
+
+// Match the normal-context trunk boundary used by memory allocation. Router-style
+// and all-NextN models, and contexts with different graph semantics, stay unfiltered.
+inline bool llama_moe_cache_layer_is_active(enum llama_context_type ctx_type, uint32_t n_layer_all,
+        uint32_t n_layer_nextn, int32_t router_layer, size_t il) {
+    if (ctx_type != LLAMA_CONTEXT_TYPE_DEFAULT || n_layer_nextn == 0 ||
+            n_layer_nextn >= n_layer_all || router_layer >= 0) {
+        return true;
+    }
+    return il < n_layer_all - n_layer_nextn;
+}
 
 // the experts of a MoE layer, as llm_graph_context::build_moe_ffn passes them to the MoE cache
 struct llama_moe_cache_layer {
@@ -42,7 +54,7 @@ class llama_moe_cache {
 public:
     // backends are all the backends of the context, each GPU gets its own cache of the given size for the layers assigned to it
     // cpu_share is the share of the misses computed on the CPU instead of uploaded
-    llama_moe_cache(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share);
+    llama_moe_cache(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share, enum llama_context_type ctx_type);
     ~llama_moe_cache();
 
     // the experts of w in the cache, nullptr if w is not cached

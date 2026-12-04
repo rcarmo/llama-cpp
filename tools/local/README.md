@@ -7,13 +7,13 @@ The user service starts at boot (linger is enabled), with a LAN UI and an HTTPS 
 
 ## Source and assets
 
-- Checkout: `/workspace/projects/llama-cpp`, branch `main` after local merge; the running binary remains upstream-pinned.
+- Checkout: `/workspace/projects/llama-cpp`, branch `main` after local merge; the selected runtime is fixed core a039c5a7d.
 - `origin` is `rcarmo/llama-cpp`; `upstream` is `ggml-org/llama.cpp`.
-- Engine: upstream `017c3a785bf2118947b3593f5f7696d4225f0306`.
-- Installed binaries: `~/.local/lib/llama-cpp/017c3a785bf2/`.
+- Selected engine: context-aware cache core `a039c5a7d`; original upstream `017c3a785bf2118947b3593f5f7696d4225f0306` is retained for rollback.
+- Selected binary: `/home/agent/.local/lib/llama-cpp/context-a039c5a7d/`; the two older installed engines remain rollback/control assets.
 - Weights: `/workspace/models/qwen4-35b-a3b/`; Unsloth snapshot `3ef64303abd0e81681d257437fc35d1ab0d49519`, UD-Q4_K_M model and n-gram table. `download-qwen4.sh` verifies the recipe's SHA-256 asset checksums before installing them. Vision projector is not installed; vision is not tested.
 - The unused `/opt/llama.cpp` checkout was removed with approval after checking active mappings and model assets. Old user service definitions remain unchanged and stopped.
-- Local Makefile and `tools/local` are operational customisations, not upstream inference-source patches. Publication does not change the pinned installed binary; integrating the fork backend code requires separate qualification.
+- The context-aware cache change is qualified separately from the original recipe. See the [cache report](../../docs/local/rtx3060/qwen4-moe-cache-20261204.md) for all paired, numerical, CPU/allocation and near-window results.
 
 ## Build and scratch
 
@@ -43,7 +43,9 @@ The unauthenticated API/UI is intended for the trusted private LAN only. It bind
 
 Thinking is enabled by the model template. Set `chat_template_kwargs: {"enable_thinking": false}` per API request to disable it. The API base is `http://192.168.1.208:8112/v1`; model alias is `qwen4-35b-a3b`. `/health`, `/v1/models` and `/metrics` provide checks.
 
-## Measurements
+## Historical recipe and 131k measurements
+
+The active profile now uses 262144 context, q8 target KV, cache 2531 MiB, CPU share 0.95 and MTP1. It passed 250096-token uncached retrieval. Short decode is around 44-45 tok/s; the roughly 53 tok/s 131k profile below is retained for rollback. Current measurements and browser limitations are in the linked cache report.
 
 Host has six virtual CPUs on an i7-12700, 62 GiB RAM and an RTX 3060 12 GiB. The existing GPU power cap is 100 W (factory default 170 W); it is not changed. Hardware cycle counters are unavailable in this VM; software CPU-clock sampling works with root. PCIe is x16 (idle Gen1, maximum Gen4).
 
@@ -77,9 +79,9 @@ The dominant kernel families in this mixed diagnostic were quantised matrix mult
 
 During the separate uninstrumented 5300 MiB cache test, GPU utilisation was 76% median / 84% peak, power 68.34 W median / 70.85 W peak, and VRAM 11429 MiB. Software power capping was never active in these short decode samples. The 100 W cap is not demonstrated to limit this workload; it was preserved. After 36,149-token retrieval, resident GPU memory was 11535 MiB (753 MiB left); process RSS was 26.00 GiB. The retrieval answer and two JSON/arithmetic smoke tests passed. Raw Nsight reports/SQLite exports and telemetry were deleted after analysis.
 
-### Selected configuration and matched comparisons
+### Original selected configuration and matched comparisons
 
-The installed service uses `GOMP_SPINCOUNT=1000`, 5300 MiB of expert cache, CPU miss share 0.95 and one MTP draft token. Context remains 131072, KV remains q8_0, main ubatch remains 1024 and draft ubatch remains 64. No weight, quantisation, sampling-quality or cancellation contract was weakened.
+The original service used `GOMP_SPINCOUNT=1000`, 5300 MiB of expert cache, CPU miss share 0.95 and one MTP draft token. Context remains 131072, KV remains q8_0, main ubatch remains 1024 and draft ubatch remains 64. No weight, quantisation, sampling-quality or cancellation contract was weakened.
 
 Workload: fixed 56-token coding request, 256 output tokens, temperature 0, seed 1234, thinking off, prompt KV reuse disabled. Each fresh process receives four identical warmups, then four measured responses. These are server-reported decode rates and wall times; CPU seconds come from the server process's aggregate user+system time across threads. Distinct responses are not compared by hashes or byte equality. Numerical/JSON and retrieval checks are separate semantic smoke tests.
 
@@ -122,4 +124,18 @@ Final deployment check: normal service restarted with diagnostic overrides remov
 
 ## Full fork integration benchmark
 
-See [4 December merge qualification](../../docs/local/cross-platform/upstream-sync-20261204.md) for all six old/new process arms, unchanged settings, GPU operator checks and merged CPU/allocation analysis. Short throughput is equivalent; one merged deep-decode arm slowed to 25.26 tok/s and was not reproduced in reverse order. It remains unexplained and is retained in all aggregates. Publication/promotion is held for owner acceptance or further diagnosis. This does not change the active older service or certify near-full 131k context, 256k context or Strata execution.
+See [4 December merge qualification](../../docs/local/cross-platform/upstream-sync-20261204.md) for all six old/new process arms, unchanged settings, GPU operator checks and merged CPU/allocation analysis. Short throughput is equivalent; one merged deep-decode arm slowed to 25.26 tok/s and was not reproduced in reverse order. It remains unexplained and is retained in all aggregates. Rui accepted the caveat for source publication and main eec5cc4e9 was pushed and verified; candidate promotion was not requested. This does not change the active older service or certify near-full 131k context or Strata execution. The later opt-in 256k capacity result is recorded separately below.
+
+
+## Earlier optional larger-context trial
+
+The [opt-in 256k profile](../../docs/local/rtx3060/qwen4-35b-a3b-20261204.md#opt-in-256k-context-validated-4-december-2026) uses QW_CONTEXT=262144, QW_MOE_CACHE_MIB=2600, CPU share 0.95 and MTP1 with unchanged q8 target KV. It passed a 178796-token uncached three-fact retrieval and the short numeric checks. Short decode was 44.7 tok/s versus around 53 for the normal profile. See `qwen4-256k.env.example`; nothing enables it automatically. At that earlier trial the service was restored to 131k/5300 MiB/0.95; the later selected deployment is described below.
+
+
+## Current selected deployment
+
+Rui selected 262144 context, q8 target KV, cache 2531 MiB, share 0.95 and MTP1 on fixed core a039c5a7d. It retrieved all three facts from 250096 uncached tokens, with about 418 tok/s prefill and 68 MiB less VRAM than the equal-capacity baseline. This is a longer-context operating profile, slower on short coding than the preserved 131k/5300 MiB rollback; the source fix establishes a headroom benefit, not a robust speedup.
+
+The actual user-systemd home is `/home/agent`; tool-shell HOME can be namespaced elsewhere. Read `systemctl --user show llama-qwen4 -p EnvironmentFiles -p FragmentPath` before changing configuration. Active env: `/home/agent/.config/llama-cpp/qwen4.env`. Rollback: `qwen4-rollback-131k.env` beside it, explicitly pinned to the original engine. The launcher retains recipe fallbacks; persistent env overrides select the current profile.
+
+After deployment, LAN health, n_ctx=262144, durable binary/library mappings and valid-certificate HTTPS arithmetic smoke passed. Fresh browser verification was unavailable because the expected WebKit executable was missing; no earlier browser result is presented as a fresh check. Network publishing and GPU power/clock controls are unchanged. Strata work is deferred while completing the requested llama.cpp merge/document/push.
