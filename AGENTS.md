@@ -1,5 +1,9 @@
 # Instructions for llama.cpp
 
+## Current project scratch and profiling policy (4 December 2026)
+
+This section supersedes conflicting older scratch and retention text below. Canonical project name is `llama-cpp`. Resolve an absolute `PROJECT_TMP_BASE` or agreeing absolute project-named `PROJECT_TMP_ROOT` override first; invalid/unusable overrides fail. Otherwise CI selects RUNNER_TEMP, the original inherited TMPDIR, then platform temp; local work prefers writable `/workspace/tmp`, then platform temp. Always append `/llama-cpp`. Use the vendored `tools/local/project-tmp.sh` resolver and `tools/local/env.sh` before child tools. Preserve the existing worktree/variant hierarchy beneath that root when using legacy agent wrappers. Do not retain raw profiles, matching disposable builds, temporary exports or logs after analysis. Keep concise findings and intentional installed binaries/models. Older instructions to preserve all raw evidence or require a workspace-only fallback do not apply.
+
 ## Fork policy: rcarmo/llama-cpp
 
 This is Rui Carmo's development fork. The owner permits AI-assisted implementation, experiments, documentation and Git operations within the work they authorise. Upstream restrictions on autonomous contributions and AI-written submissions do not govern this fork.
@@ -73,13 +77,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for fork contribution rules and inherited
 Follow these technical conventions for fork changes:
 
 - Avoid emdash `—`, unicode arrow `→` or any unicode characters: `×`, `…` ; use ASCII equivalents instead: `-`, `->`, `x`, `...`
-- Code comments:
-    - Keep code comments concise (usually 1-2 lines)
-    - Avoid redundant or excessive inline commentary
-    - Avoid hard-wrapping it to a fixed column width - that hurts readability
-    - Use ASD-STE100 Simplified Technical English, simple wordings (write like cavemen if needed)
-    - Note: Remind yourself of this point regularly, as it often gets lost between context compactions
-- Prefer reusing existing infrastructure over introducing new components. Avoid invasive changes that add whole new subsystems or risk breaking existing behavior
 - Do NOT split a line into multiple lines mid-sentence, do NOT try to force the line to fit a fixed number of characters
 - Before writing code, read the relevant files and understand the existing patterns. Ask for design confirmation before invasive changes; prefer an isolated experiment for unproven optimisations.
 
@@ -170,23 +167,20 @@ ggml_tensor * inp_pos = build_inp_pos();
 Commit message:
 
 ```
-// BEST: Let the user write the commit
-
-
-// GOOD: Write a concise commit
+// GOOD: concise
 
 llama : fix KV being cleared during context shift
 
-Assisted-by: Claude Sonnet
+Assisted-by: MODEL-NAME
 
 
-// BAD: Write a verbose commit
+// BAD: verbose, wrong trailer
 
 This commit introduces a comprehensive fix for the key-value cache management
 system, addressing an issue where context shifting could lead to unintended
 overwriting of cached values, thereby improving model inference stability.
 
-Co-authored-by: Claude Sonnet
+Co-authored-by: MODEL-NAME
 ```
 
 Git checkpoints:
@@ -196,24 +190,69 @@ Git checkpoints:
 - Push to the verified fork remote after a tested checkpoint when the owner has authorised it.
 - Fetch and merge remote changes before a non-fast-forward push; never force the push.
 
-## Useful Resources
+</details>
 
-To conserve context space, load these resources as needed:
+_Written with MODEL-NAME_
 
 Skills: reusable task workflows live in the [skills/](skills/) directory - check there for a skill matching your task before starting. For GPU-prefill/CPU-SIMD tuning, long-context handoff or coding-round benchmarks, use [hybrid-inference-optimization](skills/hybrid-inference-optimization/SKILL.md).
 
-General documentations:
+// BAD (headings, bold, emoji, wall of bullets, link to other project pasted raw)
+
+## Summary of Changes 🚀
+
+This PR introduces a **comprehensive** improvement to the download retry mechanism:
+
+- **Retry logic**: The retry loop has been enhanced to properly handle ...
+- **Error handling**: Comprehensive handling of HTTP 4xx status codes ...
+- **Consistency**: Aligned with https://github.com/huggingface/huggingface_hub/blob/<commit>/src/huggingface_hub/utils/_http.py#L80-L95
+- **Testing**: Thoroughly tested across multiple scenarios ...
+````
+
+## Resources
+
+To conserve context space, load these as needed.
+
+Skills: reusable task workflows live in [skills/](skills/) - check there for a skill matching your task before starting.
+
+General:
 - [Contributing guidelines](CONTRIBUTING.md)
-- [Existing issues](https://github.com/ggml-org/llama.cpp/issues) and [Existing PRs](https://github.com/ggml-org/llama.cpp/pulls) - always search here first
+- [Existing issues](https://github.com/ggml-org/llama.cpp/issues) and [existing PRs](https://github.com/ggml-org/llama.cpp/pulls)
 - [How to add a new model](docs/development/HOWTO-add-model.md)
 - [PR template](.github/pull_request_template.md)
 
 Server:
 - [Build documentation](docs/build.md)
 - [Server usage documentation](tools/server/README.md)
-- [Server development documentation](tools/server/README-dev.md) (if user asks to implement a new feature, be sure that it falls inside server's scope defined in this documentation)
+- [Server development documentation](tools/server/README-dev.md) (if the user asks for a new feature, check that it falls inside the server's scope defined there)
 
 Chat template and parser:
-- [PEG parser](docs/development/parsing.md) - alternative to regex that llama.cpp uses to parse model's output
-- [Auto parser](docs/autoparser.md) - higher-level parser that uses PEG under the hood, automatically detect model-specific features
+- [PEG parser](docs/development/parsing.md) - alternative to regex that llama.cpp uses to parse model output
+- [Auto parser](docs/autoparser.md) - higher-level parser that uses PEG under the hood, automatically detects model-specific features
 - [Jinja engine](common/jinja/README.md)
+
+Testing:
+- [Slice model](skills/slice-model/SKILL.md) - build a small slice (few layers/experts) of a big HF model without downloading the full weights, to test conversion and inference
+
+## Local CUDA deployment
+
+Canonical project name: `llama-cpp`. Local-only build and serving helpers are in
+`tools/local/`. No upstream source patches are needed. Do not commit or push this
+host configuration without approval.
+
+Resolve scratch with `tools/local/project-tmp.sh` before running tools. Local use
+prefers `/workspace/tmp/llama-cpp`; CI uses RUNNER_TEMP, original inherited TMPDIR,
+then platform temp, always with `/llama-cpp` appended. Portable fallback is
+`/tmp/llama-cpp`. PROJECT_TMP_BASE may select an absolute base; the compatible
+PROJECT_TMP_ROOT must be an absolute project-named root. Both must agree if set;
+invalid overrides fail. The vendored resolver validates ownership and symlinks.
+
+Layout: cache/{ccache,cuda,huggingface}, build/cuda, tests, logs, runs/<purpose>/<id>.
+Export TMPDIR/TMP/TEMP to tests, CCACHE_DIR to cache/ccache, CUDA_CACHE_PATH to
+cache/cuda, HF_HOME to cache/huggingface, and disable Python bytecode. The local
+Makefile uses the same configuration. Build output is disposable; `make clean`
+only removes its build/cuda tree after confirming no project service is active.
+Do not remove data in use. Delete completed disposable logs and test captures after
+analysis; retain concise measurements in tools/local/README.md. Installed serving
+binaries live outside scratch in the user's local lib directory and are release
+assets. Verified model files in /workspace/models (or QW_MODEL_DIR) are durable
+assets; never delete them during scratch cleanup.

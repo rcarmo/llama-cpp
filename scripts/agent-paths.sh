@@ -49,10 +49,14 @@ llama_agent_init_paths() {
     source_ref=$(git -C "$source_path" rev-parse --short=12 HEAD 2>/dev/null) || source_ref=unversioned
     WORKSPACE_ROOT=$workspace
     LLAMA_SOURCE_DIR=$source_path
-    PROJECT_TMP_ROOT="$workspace/tmp/llama-cpp"
-    # Reject symlink roots that would write outside the physical workspace.
-    candidate=$(realpath -m "$PROJECT_TMP_ROOT") || return 1
-    [[ $candidate == "$PROJECT_TMP_ROOT" ]] || { echo 'Project tmp root must not redirect through a symlink.' >&2; return 1; }
+    # Share the portable project-root policy with the deployment helpers.
+    source "$source_path/tools/local/project-tmp.sh"
+    PROJECT_TMP_ROOT=$(project_tmp_resolve llama-cpp) || return 1
+    PROJECT_TMP_ROOT=$(realpath -m "$PROJECT_TMP_ROOT") || return 1
+    if [[ -n ${PROJECT_TMP_BASE+x} ]]; then
+        PROJECT_TMP_BASE=$(realpath -m "$PROJECT_TMP_BASE") || return 1
+        export PROJECT_TMP_BASE
+    fi
     LLAMA_BUILD_DIR=${LLAMA_BUILD_DIR:-"$PROJECT_TMP_ROOT/build/$namespace/$BUILD_VARIANT"}
     LLAMA_CACHE_DIR=${LLAMA_CACHE_DIR:-"$PROJECT_TMP_ROOT/cache/$namespace/$BUILD_VARIANT"}
     LLAMA_RUN_DIR=${LLAMA_RUN_DIR:-"$PROJECT_TMP_ROOT/runs/$RUN_PURPOSE-$source_ref/$namespace/$BUILD_VARIANT"}

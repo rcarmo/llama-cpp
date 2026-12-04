@@ -12,6 +12,8 @@ Server builds default to `LLAMA_BUILD_UI=ON`, with `LLAMA_USE_PREBUILT_UI=ON` as
 
 ## Start here
 
+* [Qwen4-35B-A3B on RTX 3060, 4 December 2026](rtx3060/qwen4-35b-a3b-20261204.md): current upstream-pinned service, web UI, measured tuning and limitations.
+
 * [Flint throughput and zero-copy](intel-i5-1340p/flint-throughput-20261023.md): best measured CPU replay 50.43 prompt / 13.09 decode tok/s. [Coding evaluation](../../benchmarks/intel-1340p/flint-zero-copy-20261023/README.md) preserves the initial output-budget failures separately from the completion-driven series.
 
 * Nemotron Lightning: [strict Intel handoff, 7 October 2026](intel-i5-1340p/nemotron-lightning-zero-copy-20261007.md), native correctness and fixed-token screen, not deployed.

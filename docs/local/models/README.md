@@ -6,6 +6,8 @@ The same work can be read by model family instead of by host. That matters whene
 
 ## Qwen
 
+* Qwen4-35B-A3B: [RTX 3060 setup, web UI and tuning](../rtx3060/qwen4-35b-a3b-20261204.md), measured 4 December 2026.
+
 * Qwen3.6 35B-A3B
   * RTX 3060: [restoration baseline](../rtx3060/qwen36-async-retune.md), [agentic prefill tuning](../rtx3060/qwen36-agentic-tuning.md)
   * Sigma: [128K runbook](../intel-i5-1340p/intel-1340p-qwen-longctx-runbook.md), [July CPU/Vulkan campaign](../../../benchmarks/intel-1340p/final-report-20260731.md), [Fieldfare report](../../../benchmarks/intel-1340p/qwen-longctx-fieldfare/report.md)

@@ -504,7 +504,7 @@ private:
             inputs.chat_template_kwargs["reasoning_effort"] = json(cfg.reasoning_effort).dump();
         }
         inputs.parallel_tool_calls = request.value("parallel_tool_calls", false);
-        inputs.tool_choice = common_chat_tool_choice_parse_oaicompat(request.value("tool_choice", std::string("auto")));
+        inputs.tool_choice = common_chat_tool_choice_parse_oaicompat(request.value("tool_choice", std::string("auto")), inputs.tools);
         // Preserve the existing non-thinking target-only default.
         inputs.reasoning_format = target_only() && !inputs.enable_thinking ?
             COMMON_REASONING_FORMAT_NONE : COMMON_REASONING_FORMAT_DEEPSEEK;

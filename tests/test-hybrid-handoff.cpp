@@ -59,7 +59,7 @@ static std::shared_ptr<llama_memory_hybrid> make(toy_model & model, bool deferre
     init.deferred = deferred;
     init.alloc = [](ggml_backend_buffer_type_t buft, size_t size) { return ggml_backend_buft_alloc_buffer(buft, size); };
     return std::make_shared<llama_memory_hybrid>(model, false, GGML_TYPE_F16, GGML_TYPE_F16, false,
-            32, 0, LLAMA_SWA_TYPE_NONE, GGML_TYPE_F32, GGML_TYPE_F32, 1, 1, rollback, false, false,
+            32, 0, LLAMA_SWA_TYPE_NONE, GGML_TYPE_F32, GGML_TYPE_F32, 1, 1, rollback, false, false, false,
             nullptr, nullptr, init);
 }
 
@@ -159,7 +159,7 @@ static void exercise(llm_arch arch) {
     {
         llama_memory_init init; init.strict = true;
         bool rejected = false;
-        try { llama_memory_recurrent r(model, false, GGML_TYPE_F32, GGML_TYPE_F32, false, 1, 1, 3, nullptr, init); }
+        try { llama_memory_recurrent r(model, false, GGML_TYPE_F32, GGML_TYPE_F32, false, 1, 1, 3, false, nullptr, init); }
         catch (const std::runtime_error &) { rejected = true; }
         GGML_ASSERT(rejected);
     }

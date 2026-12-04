@@ -9,6 +9,10 @@ The Sigma work is the current priority and appears first throughout this README.
 
 This repository tracks [`ggml-org/llama.cpp`](https://github.com/ggml-org/llama.cpp). Use the upstream project for general model, API and platform documentation. This page covers the fork-specific implementation, measurements and deployment profiles.
 
+## RTX 3060: Qwen4 deployment
+
+[Setup, web UI and tuning](docs/local/rtx3060/qwen4-35b-a3b-20261204.md) documents the verified upstream engine and model assets, systemd setup, LAN/HTTPS access, measured runtime improvements and remaining context/Strata limitations. The installed binary stays pinned while the fork integration is qualified.
+
 ## Current status
 
 | Machine | Area | Status | Measured result |
@@ -40,7 +44,6 @@ The validated Sigma has:
 - AVX2, FMA, F16C and AVX-VNNI, with no AVX-512 or AMX;
 - 31 GiB usable shared memory and 8 GiB zram;
 - Intel Iris Xe integrated graphics.
-
 Eight inference threads pinned to logical CPUs `0-7` perform best for the 35B-A3B models. Adding the E-cores reduces generation throughput. The server process may use CPUs `0-15` for HTTP and supporting work while model compute remains on the P-core SMT pairs.
 
 ### RTX 3060 agentic service

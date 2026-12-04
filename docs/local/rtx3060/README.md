@@ -4,11 +4,17 @@ The local CUDA work on this host now lives in one place instead of being scatter
 
 ## Current headline
 
+[Qwen4-35B-A3B, 4 December 2026](qwen4-35b-a3b-20261204.md) documents the current upstream-pinned deployment: 52-53 short-decode tok/s, 131k configured context and 36k tested retrieval, with LAN and HTTPS UI access. The larger-context trial and fork-source integration are qualified separately.
+
+## Earlier GSQ campaign
+
 The latest GSQ rebuild is the 2026-09-14 report at [qwen38-gsq-rco-report.md](qwen38-gsq-rco-report.md). It records source `a380f11b5`, 446.0 tok/s median tool-result prefill, 32.9 tok/s median final-response decode and 21.96 s median three-turn task time. Those task timings are not three cold-start runs: the task reused cached tokens, and the report explicitly says no thermal telemetry was collected for the three latest runs.
 
 Raw evidence for that series lives under [`tools/pi/benchmarks/results/gsq-opt/`](../../../tools/pi/benchmarks/results/gsq-opt/), with the latest three-turn summaries in [`tools/pi/benchmarks/results/gsq-opt/origin-agentic/`](../../../tools/pi/benchmarks/results/gsq-opt/origin-agentic/). The benchmark tree index is [../../../benchmarks/rtx3060/README.md](../../../benchmarks/rtx3060/README.md).
 
 ## Reports in order
+
+* [Qwen4-35B-A3B setup and tuning, 4 December 2026](qwen4-35b-a3b-20261204.md).
 
 * [Qwen3.6 restoration and async retune](qwen36-async-retune.md) -- historical baseline after switching back from the dense Qwen3.8 service.
 * [Qwen3.6 agentic prefill tuning](qwen36-agentic-tuning.md) -- selected 16 cache slots and microbatch 1024 for the three-turn tool fixture, plus near-32K validation.

@@ -2,6 +2,10 @@
 
 The dated campaigns below are the quickest way to see what superseded what. Undated runbooks stay at the end because they describe current or retained operating state, not a single benchmark day.
 
+## 2026-12
+
+* 2026-12-04 -- [Qwen4-35B-A3B on RTX 3060](../rtx3060/qwen4-35b-a3b-20261204.md): setup, matched runtime tuning, CPU/heap/GPU diagnostics and context limits.
+
 ## 2026-06
 
 * 2026-06-10 -- [SpaceMIT model sweep](../../benchmarks/spacemit-model-sweep-2026-06-10.md)
