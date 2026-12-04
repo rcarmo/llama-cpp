@@ -1,5 +1,7 @@
 # Upstream integration and Qwen4 qualification, 4 December 2026
 
+Publication update: Rui accepted the documented residual for publication and `eec5cc4e9` was pushed and verified on `rcarmo/llama-cpp` main. Production promotion was not requested. The pre-push gate recorded below is historical; the outlier remains unexplained. [Subsequent Qwen MoE cache assessment](../rtx3060/qwen4-moe-cache-20261204.md) records the current investigation.
+
 The source merge and selected correctness gates are complete. Matched benchmarks show typical parity, but one material deep-decode outlier remains unexplained. Publication and promotion are held for owner acceptance of that residual or further diagnosis. The installed model service remains on its verified upstream binary. This report does not declare pre-release profiling complete despite the remaining outlier.
 
 ## Source scope

@@ -14,6 +14,8 @@ Raw evidence for that series lives under [`tools/pi/benchmarks/results/gsq-opt/`
 
 ## Reports in order
 
+* [Qwen4 MoE cache eviction trace and tuning bounds](qwen4-moe-cache-20261204.md) -- native policy, phase adaptation, held-out replay and a proposed runtime validation contract.
+
 * [Qwen4-35B-A3B setup and tuning, 4 December 2026](qwen4-35b-a3b-20261204.md).
 
 * [Qwen3.6 restoration and async retune](qwen36-async-retune.md) -- historical baseline after switching back from the dense Qwen3.8 service.
