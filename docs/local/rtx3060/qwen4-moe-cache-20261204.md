@@ -165,3 +165,21 @@ Prior-feature reuse review (source review preceded the patch; this record accomp
 - Feature: conservative speculative-context isolation. Source: `common_base_params_to_speculative` disables the drafter cache. Status: retained; no cross-context bank sharing or runtime layer-switch assumption added. Evidence: MTP context predicate retains all model layers; no mutable cache is shared.
 
 At the same requested MiB budget the removed group's budget is redistributed among active groups; it is not automatically a reduction in total VRAM. A lower-budget fixed profile must preserve the useful active slot counts to demonstrate the avoided allocation as free headroom. The intended 256k comparison uses baseline 2600 MiB versus the fixed profile's minimum equal-coverage budget, determined from actual allocation headers. No source speedup or deployment is claimed until those measurements complete.
+
+### Equal-coverage allocation and paired measurements
+
+The full CUDA-linked server build passes. The first test build exposed a missing public include path in the new standalone test target; adding the target's `include/` directory fixed it without changing engine code or assertions. All 16 selected tests pass, including the new context predicate, hybrid handoff, Qwen strict/MTP round trips, asynchronous CPU scheduling, direct GDN state and quantisation target checks.
+
+Actual MCT1 headers at 262144 context confirm that the baseline 2600 MiB cache has active slot counts 260 / 800 / 260 plus an unused layer-40 group. The fixed build at 2531 MiB retains those same active counts and tensor layouts, removes the layer-40 group, and allocates 2650382336 bytes instead of 2721751040 bytes: **68.0625 MiB saved at equal useful coverage**. At a fixed requested budget, filtering would redistribute the unused group's allowance instead. The lower selected budget converts that allowance into headroom.
+
+Three fresh-process pairs ran in old/new, new/old, old/new order on 4 December, 21:12:37-21:28:45 UTC. Baseline: merged core tree `51a025a7` / source `eec5cc4e9`, 2600 MiB. Fixed engine: `a039c5a7d`, 2531 MiB. Both use 262144 context, q8 target KV, MTP1/draft ubatch 64, unchanged draft KV, CPU miss share 0.95, main ubatch 1024, six threads, GOMP_SPINCOUNT=1000 and the pinned model. No tracing or profiling runs during the scored requests. Each arm has four coding warmups, four measured 256-token coding answers, the same 36165-token/256-answer document task, two semantic checks, then eight untimed fixed-prefix probability probes.
+
+| Pair | Baseline short tok/s | Fixed short tok/s | Short change | Baseline deep tok/s | Fixed deep tok/s | Deep change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 45.021 | 43.519 | -3.335% | 34.910 | 35.971 | +3.041% |
+| B, reverse order | 44.012 | 44.845 | +1.893% | 35.532 | 35.996 | +1.307% |
+| C | 44.032 | 45.333 | +2.954% | 35.763 | 35.934 | +0.476% |
+
+Median paired changes are +1.893% short and +1.307% deep. The first pair's short CPU time rose from 17.255 to 17.965 aggregate seconds (+4.115%); the other pairs fell from 17.875 to 17.470 and 17.955 to 17.100 seconds. These small, variable latency changes do not establish a robust source speedup. The verified benefit is lower allocation with unchanged active capacity. All 18 document/numeric/JSON checks passed. Across the 24 paired fixed-prefix probes, all ten reported alternatives overlapped and observed mean/max absolute log-probability error was zero at API precision (240 aligned values); no generated-output hash or text-equality gate was used.
+
+Peak sampled VRAM fell consistently from 11563 to 11495 MiB, increasing minimum free memory from 725 to 793 MiB. Peak temperature was 58 C overall and 55 C in the fixed arms. Process high-water RSS was about 27.24-27.25 GiB. There were no safety aborts, timeouts or new kernel GPU faults. CPU/heap review and the old/fixed near-window retrieval check are running next; deployment remains unchanged until those checks finish. The earlier isolated 131k deep-decode outlier remains unexplained.
