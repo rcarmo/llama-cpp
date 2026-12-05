@@ -1,0 +1,89 @@
+{
+  "date": "2026-12-05",
+  "unit": "tools/systemd/user/llama-qwen4-cix-p1.service",
+  "runtime": "~/.local/lib/llama-qwen4/37f8eda (current)",
+  "runtime_sha256": {
+    "llama-server": "45e9a7f8c0c0147be002635eb3fc1d04e11321a7d61a62ef5f1d016f23392e98",
+    "libggml-cpu.so.0.27.0": "586805b0fa1c23b1380c5b97838742bbc16ab0e2dae2efbb20cf48a1d228aadf",
+    "libllama.so.0.7.0": "5a2a6dc055a0f76d5c1dde5c82a41ad8fe7845750e6ad21d2b910eaa0752ef15",
+    "libllama-server-impl.so": "f692912e03b8e6c8c53d8b109f4b351e5ac68ea8ee06b8050dd593e46b09daf0"
+  },
+  "governor_check_on_background_server": {
+    "schedutil": {
+      "samples": [
+        {
+          "decode_tok_s": 12.05,
+          "draft": "42/52"
+        },
+        {
+          "decode_tok_s": 12.093,
+          "draft": "42/52"
+        },
+        {
+          "decode_tok_s": 12.098,
+          "draft": "42/52"
+        }
+      ],
+      "median_decode_tok_s": 12.093
+    },
+    "performance": {
+      "samples": [
+        {
+          "decode_tok_s": 12.134,
+          "draft": "42/52"
+        },
+        {
+          "decode_tok_s": 12.127,
+          "draft": "42/52"
+        },
+        {
+          "decode_tok_s": 12.115,
+          "draft": "42/52"
+        }
+      ],
+      "median_decode_tok_s": 12.127
+    }
+  },
+  "service": {
+    "samples": [
+      {
+        "decode_tok_s": 12.066,
+        "draft": "42/52"
+      },
+      {
+        "decode_tok_s": 12.059,
+        "draft": "42/52"
+      },
+      {
+        "decode_tok_s": 12.054,
+        "draft": "42/52"
+      }
+    ],
+    "median_decode_tok_s": 12.059,
+    "note": "first install, including TimeoutStartSec=300"
+  },
+  "service_smoke": " Paris. The capital of Germany is Berlin",
+  "restart_test": "SIGKILL of the main process; systemd restarted it after RestartSec=10, NRestarts=1, /health ok",
+  "lan_ui_http": 200,
+  "linger": "yes",
+  "unit_file_state": "enabled",
+  "service_final_unit": {
+    "note": "after removing TimeoutStartSec (no effect for Type=simple); installed unit matches the repository copy",
+    "samples": [
+      {
+        "decode_tok_s": 12.085,
+        "draft": "42/52"
+      },
+      {
+        "decode_tok_s": 12.081,
+        "draft": "42/52"
+      },
+      {
+        "decode_tok_s": 12.1,
+        "draft": "42/52"
+      }
+    ],
+    "median_decode_tok_s": 12.085
+  },
+  "runtime_note": "unused tool *-impl.so libraries were removed from the runtime after the first measurement"
+}

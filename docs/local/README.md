@@ -6,7 +6,7 @@ Host-specific experiments and retained operating notes are under `docs/local/`. 
 
 **Sigma status,24 October2026:** ThinkingCap Gemma4 replaced Flint at `http://192.168.1.70:11434/`:64k physical context,8P-SMT CPU workers,unlimited output/reasoning,HTML/API smoke passed. Other removed services remain stopped; boot startup is disabled. See the [five-model comparison](intel-i5-1340p/thinkingcap-gemma4-20261024.md).
 
-**CIX P1 status, 5 December 2026:** Qwen4-35B-A3B UD-Q4_K_M with Q8_0 MTP serves the Web UI on port 9931, CPU-only on the eight A720 cores, at a 12.141 tok/s live decode median. It is a background process, not an installed service. See the [CIX P1 report](cix-p1/qwen4-35b-a3b-20261205.md).
+**CIX P1 status, 5 December 2026:** Qwen4-35B-A3B UD-Q4_K_M with Q8_0 MTP serves the Web UI on port 9931, CPU-only on the eight A720 cores, at a 12.141 tok/s live decode median, from the enabled user unit `llama-qwen4-cix-p1.service`. See the [service runbook](cix-p1/qwen4-service-runbook.md) and the [CIX P1 report](cix-p1/qwen4-35b-a3b-20261205.md).
 
 ## Web UI build default
 

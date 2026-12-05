@@ -4,7 +4,8 @@
 
 - [Results CSV](results.csv): every live and `llama-bench` series, raw sample values, draft acceptance and status.
 - [Structured summary](summary.json), [model manifest](models.json), [feature reuse](reuse.md).
-- [Live service launcher](run-qwen4-server.sh).
+- [Campaign launcher](run-qwen4-server.sh), superseded by the permanent user unit in the [service runbook](../../../docs/local/cix-p1/qwen4-service-runbook.md).
+- [Service qualification](service-qualification.json): installed unit throughput, governor check, restart test and runtime checksums.
 - [Retained evidence](evidence.tar.gz): request JSON, `llama-bench` JSON, profiler logs, flat `perf` summaries, Vulkan logs, test logs, download and tuning scripts. Large `perf.data` captures stayed on the host.
 - [SHA256SUMS](SHA256SUMS) covers the files in this directory.
 
@@ -27,7 +28,7 @@ make agent-configure BUILD_VARIANT=cix-p1-vulkan CMAKE_ARGS='-DGGML_NATIVE=ON -D
 make agent-build BUILD_VARIANT=cix-p1-vulkan JOBS=12
 ```
 
-Download the files in [models.json](models.json) at the listed revision and check their SHA-256 values. Start the service with [run-qwen4-server.sh](run-qwen4-server.sh), adjusting `LLAMA_SERVER` and `MODEL_DIR`.
+Download the files in [models.json](models.json) at the listed revision and check their SHA-256 values. Install the service with the [runbook](../../../docs/local/cix-p1/qwen4-service-runbook.md).
 
 The full test build stops at `test-x86-quant-dot` on AArch64 (`ggml_vec_dot_ptq1_0_q8_0_generic` is undefined); this predates the campaign. Build named test targets instead. `test-llama-archs -a 'qwen4exp|qwen35moe' -b CPU` and `test-quantize-fns` passed on the final source.
 

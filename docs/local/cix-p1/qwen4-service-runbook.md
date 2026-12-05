@@ -1,0 +1,178 @@
+# Qwen4 service runbook (CIX P1)
+
+Permanent user service for Qwen4-35B-A3B UD-Q4_K_M with Q8_0 MTP on the CIX P1. Installed and qualified on 5 December 2026. Measurements and tuning history are in the [campaign report](qwen4-35b-a3b-20261205.md).
+
+| Item | Value |
+|---|---|
+| Unit | `llama-qwen4-cix-p1.service` (systemd user unit, user `me`) |
+| Unit source | [`tools/systemd/user/llama-qwen4-cix-p1.service`](../../../tools/systemd/user/llama-qwen4-cix-p1.service) |
+| Installed unit | `~/.config/systemd/user/llama-qwen4-cix-p1.service` |
+| Boot start | `WantedBy=default.target`, unit enabled, `loginctl` linger enabled for `me` |
+| Endpoint | `http://192.168.1.209:9931/` (Web UI), `/v1/...` OpenAI API, `/health` |
+| Model alias | `qwen4-35b-a3b-q4-k-m` |
+| Runtime | `~/.local/lib/llama-qwen4/current` -> `37f8eda` |
+| Models | `~/models/Qwen4-35B-A3B/` ([manifest](../../../benchmarks/cix-p1/qwen4-35b-a3b-20261205/models.json)) |
+| Qualification | [service-qualification.json](../../../benchmarks/cix-p1/qwen4-35b-a3b-20261205/service-qualification.json) |
+
+The service listens on all interfaces with no API key, and CORS allows all origins. The owner accepted LAN exposure. Do not forward this port outside the LAN.
+
+## Unit file
+
+This is the exact installed unit. The repository copy is authoritative.
+
+```ini
+[Unit]
+Description=Qwen4-35B-A3B UD-Q4_K_M with MTP on CIX P1 (CPU, LAN Web UI on port 9931)
+Documentation=https://github.com/rcarmo/llama-cpp/blob/master/docs/local/cix-p1/qwen4-service-runbook.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Pinned copy of llama-server and its shared libraries; see the runbook.
+Environment=LD_LIBRARY_PATH=%h/.local/lib/llama-qwen4/current/bin
+Environment=OMP_NUM_THREADS=8
+Environment=MALLOC_ARENA_MAX=2
+# Cortex-A720 cores only. CPUs 2-5 are Cortex-A520 and slow the worker pool.
+CPUAffinity=0 1 6-11
+ExecStart=%h/.local/lib/llama-qwen4/current/bin/llama-server \
+    --model %h/models/Qwen4-35B-A3B/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf \
+    --spec-draft-model %h/models/Qwen4-35B-A3B/mtp-Qwen4-35B-A3B-Q8_0.gguf \
+    --spec-type draft-mtp --spec-draft-n-min 1 --spec-draft-n-max 1 \
+    --host 0.0.0.0 --port 9931 --webui \
+    --ctx-size 32768 --parallel 1 \
+    --threads 8 --threads-batch 8 --threads-draft 8 --threads-batch-draft 8 --poll 0 \
+    --batch-size 2048 --ubatch-size 512 --cache-prompt \
+    --cache-type-k q8_0 --cache-type-v q8_0 \
+    --device none --spec-draft-device none --n-gpu-layers 0 --n-gpu-layers-draft 0 \
+    --alias qwen4-35b-a3b-q4-k-m
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=90
+KillSignal=SIGTERM
+# Model pages are file-backed; 52G leaves room for the 35 GB mapping, K/V and buffers.
+MemoryMax=52G
+MemorySwapMax=0
+TasksMax=256
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target
+```
+
+## Options
+
+### Environment and placement
+
+| Setting | Reason |
+|---|---|
+| `LD_LIBRARY_PATH` | The copied binary keeps a `RUNPATH` into the agent build tree. `LD_LIBRARY_PATH` is searched first, so the pinned runtime libraries load instead. |
+| `OMP_NUM_THREADS=8` | Matches the eight worker threads. |
+| `MALLOC_ARENA_MAX=2` | Limits glibc arenas for the long-running HTTP process. |
+| `CPUAffinity=0 1 6-11` | Restricts all threads to the eight A720 cores. Adding the A520 cores cut decode to 3-4 tok/s. |
+
+### Model and speculation
+
+| Option | Reason |
+|---|---|
+| `--model ...00001-of-00002.gguf` | First shard; llama.cpp loads the second shard by name. |
+| `--spec-draft-model mtp-...Q8_0.gguf` | Separate Q8_0 MTP head published with the model. |
+| `--spec-type draft-mtp` | Native MTP speculation. |
+| `--spec-draft-n-min 1 --spec-draft-n-max 1` | Depth 1 measured 9.232 tok/s against 7.173 at the default depth 3 (pre-optimization build). |
+| `--alias` | Stable model name in the API and UI. |
+
+### Network and UI
+
+| Option | Reason |
+|---|---|
+| `--host 0.0.0.0 --port 9931` | LAN access on all interfaces. |
+| `--webui` | Embedded Web UI (enabled by default; stated explicitly). |
+
+### Context and threads
+
+| Option | Reason |
+|---|---|
+| `--ctx-size 32768 --parallel 1` | One interactive slot with 32K context. |
+| `--threads 8 --threads-batch 8` | Target model decode and prompt workers, one per A720 core. |
+| `--threads-draft 8 --threads-batch-draft 8` | Same worker count for the MTP context. |
+| `--poll 0` | Workers sleep instead of spin-polling between graph nodes. Throughput was within noise of the default `--poll 50` (9.942 against 9.902 tok/s target-only). |
+
+### Batching, cache and devices
+
+| Option | Reason |
+|---|---|
+| `--batch-size 2048 --ubatch-size 512` | K3-proven geometry; faster cached-prefix prompt processing. |
+| `--cache-prompt` | Reuse the common prefix between turns. |
+| `--cache-type-k q8_0 --cache-type-v q8_0` | Within 0.3% of F16 K/V speed with half the cache memory. |
+| `--device none --spec-draft-device none` | Keeps every operation on the CPU. The Vulkan library is present, but PanVK loses the device on this model. |
+| `--n-gpu-layers 0 --n-gpu-layers-draft 0` | No GPU layers for the target or draft model. |
+
+### Service lifecycle and limits
+
+| Setting | Reason |
+|---|---|
+| `Restart=on-failure`, `RestartSec=10` | Restart after crashes; a SIGKILL test restarted it in 10 s. |
+| `TimeoutStopSec=90` | Lets an in-flight request finish. |
+| `MemoryMax=52G` | Above the model mapping (about 35 GB once fully faulted), K/V and compute buffers, below the 62 GiB RAM. Model pages are charged to the cgroup that first reads them. |
+| `MemorySwapMax=0` | Keeps the K/V cache out of zram. |
+| `NoNewPrivileges`, `PrivateTmp` | Basic hardening; both work in this user manager. |
+
+## Not set
+
+- CPU governor: the host default is `schedutil`. On the qualified build, `schedutil` measured 12.093 tok/s against 12.127 for `performance` (0.3%, noise), so no persistent governor change was made.
+- API key: none, by owner decision. Add `--api-key-file` if the exposure changes.
+
+## Install or reinstall
+
+```sh
+# 1. Build (see the benchmark README for packages and the Node 26 UI requirement)
+make agent-configure BUILD_VARIANT=cix-p1-vulkan CMAKE_ARGS='-DGGML_NATIVE=ON -DGGML_VULKAN=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_UI=ON -DLLAMA_USE_PREBUILT_UI=OFF -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache'
+make agent-build BUILD_VARIANT=cix-p1-vulkan JOBS=12
+
+# 2. Pin a runtime named after the commit
+b=tmp/llama-cpp/build/llama-cpp-3371869768/cix-p1-vulkan/bin
+rt=~/.local/lib/llama-qwen4/$(git rev-parse --short=7 HEAD)
+mkdir -p "$rt/bin"
+cp -a "$b"/llama-server "$b"/llama-bench "$b"/libggml*.so* "$b"/libllama.so* "$b"/libllama-common.so* "$b"/libmtmd.so* "$b"/libllama-server-impl.so "$b"/libllama-bench-impl.so "$rt/bin/"
+LD_LIBRARY_PATH="$rt/bin" ldd "$rt/bin/llama-server" | grep 'not found' || echo ok
+
+# 3. Switch and install the unit
+ln -sfn "$(basename "$rt")" ~/.local/lib/llama-qwen4/current
+install -m 0644 tools/systemd/user/llama-qwen4-cix-p1.service ~/.config/systemd/user/
+systemd-analyze --user verify ~/.config/systemd/user/llama-qwen4-cix-p1.service
+systemctl --user daemon-reload
+systemctl --user enable --now llama-qwen4-cix-p1.service
+sudo loginctl enable-linger me   # already enabled on this host
+```
+
+A new runtime is not live until the service restarts. Never point `current` at the agent build tree: later agent builds would change the live binary.
+
+## Operate
+
+```sh
+systemctl --user status llama-qwen4-cix-p1.service
+systemctl --user restart llama-qwen4-cix-p1.service
+journalctl --user -u llama-qwen4-cix-p1.service -f
+curl -fsS http://127.0.0.1:9931/health
+```
+
+From a non-login shell, export `XDG_RUNTIME_DIR=/run/user/$(id -u)` first.
+
+## Verify
+
+After any change, check all of the following:
+
+1. `/health` returns `{"status":"ok"}`.
+2. `grep Cpus_allowed_list /proc/$(systemctl --user show -p MainPID --value llama-qwen4-cix-p1.service)/status` shows `0-1,6-11`.
+3. The fixed 96-token request from the [benchmark README](../../../benchmarks/cix-p1/qwen4-35b-a3b-20261205/README.md) returns about 12 tok/s with about 42/52 accepted drafts.
+4. `The capital of France is` continues with ` Paris.`.
+5. `http://192.168.1.209:9931/` returns HTTP 200.
+
+Qualification on 5 December 2026: first install 12.066, 12.059 and 12.054 tok/s (median 12.059); final unit 12.085, 12.081 and 12.100 tok/s (median 12.085); 42/52 drafts on each run, `Paris` smoke passed, LAN UI HTTP 200, restart after SIGKILL passed.
+
+## Roll back
+
+Point `current` at the previous runtime directory and restart the service. Keep at least one known-good runtime under `~/.local/lib/llama-qwen4/`. To stop serving, run `systemctl --user disable --now llama-qwen4-cix-p1.service`.
+
+The background launcher [run-qwen4-server.sh](../../../benchmarks/cix-p1/qwen4-35b-a3b-20261205/run-qwen4-server.sh) is retained as campaign evidence. Do not run it while the service owns port 9931.

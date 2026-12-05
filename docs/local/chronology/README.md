@@ -54,6 +54,7 @@ The dated campaigns below are the quickest way to see what superseded what. Unda
 * [Maple local provider on Sigma](../intel-i5-1340p/maple-local-provider-runbook.md)
 * [Ornith 1.0 and 1.5 retained runbooks](../intel-i5-1340p/intel-1340p-ornith-runbook.md), [Ornith 1.5 disabled profile](../intel-i5-1340p/ornith-1.5-local-provider-runbook.md)
 * [SpaceMIT K3 build notes](../spacemit-k3/build-riscv64-spacemit.md)
+* [Qwen4 service on CIX P1](../cix-p1/qwen4-service-runbook.md)
 
 ## September serving updates
 
