@@ -5,7 +5,7 @@
 | RTX 3060 Vulkan | NVIDIA 580.173.02 / Tier 2 KHR cooperative matrix | 7,421/7,421 supported common-op cases | 3,070.42 | 132.81 | 1,831 MiB | 65.91 W, 60 C | Measured, accepted full offload |
 | RTX 3060 CUDA | NVIDIA 580.173.02 / CUDA | fixed-model gate | 3,522.81 | 153.38 | 1,836 MiB | 62.50 W, 62 C | Measured, preferred NVIDIA backend |
 | Intel Xe | unmeasured | not run | — | — | — | — | Procedure prepared; hardware unavailable |
-| Mali / Immortalis | unmeasured | not run | — | — | — | — | Procedure prepared; hardware unavailable |
+| Mali-G720 MC10 (CIX P1) | Mesa PanVK 26.1.6, non-conformant | 4 `MUL_MAT_ID` failures; run stopped at 180 s | -- | -- | -- | not recorded | Measured 2026-12-05, rejected: device lost with 1-8 layers, out of device memory with 41. [Report](../cix-p1/qwen4-35b-a3b-20261205.md#vulkan) |
 | Adreno / Turnip | unmeasured | not run | — | — | — | — | Procedure prepared; hardware unavailable |
 
 Settings for measured throughput: same source/model, Gemma4 E2B Q4_0, full
@@ -17,4 +17,6 @@ Vulkan 4K and 32K contexts both started and served requests. Peak memory was
 1,799 MiB and 1,981 MiB respectively. Partial offload is rejected for this model
 because it triggers `GGML_SCHED_MAX_SPLIT_INPUTS`, not because of OOM.
 
-No values are extrapolated to untested vendors.
+No values are extrapolated to untested vendors. The Mali row used Qwen4-35B-A3B
+UD-Q4_K_M rather than the Gemma4 E2B fixture and records failures, not
+throughput.

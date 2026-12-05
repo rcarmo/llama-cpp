@@ -6,18 +6,22 @@ Host-specific experiments and retained operating notes are under `docs/local/`. 
 
 **Sigma status,24 October2026:** ThinkingCap Gemma4 replaced Flint at `http://192.168.1.70:11434/`:64k physical context,8P-SMT CPU workers,unlimited output/reasoning,HTML/API smoke passed. Other removed services remain stopped; boot startup is disabled. See the [five-model comparison](intel-i5-1340p/thinkingcap-gemma4-20261024.md).
 
+**CIX P1 status, 5 December 2026:** Qwen4-35B-A3B UD-Q4_K_M with Q8_0 MTP serves the Web UI on port 9931, CPU-only on the eight A720 cores, at a 12.141 tok/s live decode median. It is a background process, not an installed service. See the [CIX P1 report](cix-p1/qwen4-35b-a3b-20261205.md).
+
 ## Web UI build default
 
 Server builds default to `LLAMA_BUILD_UI=ON`, with `LLAMA_USE_PREBUILT_UI=ON` as a verified-download fallback. The agent configure wrapper explicitly sets both options to override old disabled cache values. A requested UI build fails if no assets can be supplied. Builds with `LLAMA_BUILD_SERVER=OFF` do not provision UI assets. This policy does not replace the active ThinkingCap runtime.
 
 ## Start here
 
+* [Qwen4-35B-A3B on CIX P1](cix-p1/qwen4-35b-a3b-20261205.md): fused Qwen4 GGUF loading, 128-bit SVE repack dispatch and AArch64 BF16 dot; live decode 9.232 to 12.141 tok/s. PanVK Vulkan rejected.
+
 * [Flint throughput and zero-copy](intel-i5-1340p/flint-throughput-20261023.md): best measured CPU replay 50.43 prompt / 13.09 decode tok/s. [Coding evaluation](../../benchmarks/intel-1340p/flint-zero-copy-20261023/README.md) preserves the initial output-budget failures separately from the completion-driven series.
 
 * Nemotron Lightning: [strict Intel handoff, 7 October 2026](intel-i5-1340p/nemotron-lightning-zero-copy-20261007.md), native correctness and fixed-token screen, not deployed.
 
 
-* [Hardware navigation](hardware/README.md) groups the work by machine first: SpaceMIT K3, LattePanda Sigma / Intel Core i5-1340P, and RTX 3060.
+* [Hardware navigation](hardware/README.md) groups the work by machine first: SpaceMIT K3, LattePanda Sigma / Intel Core i5-1340P, RTX 3060 and CIX P1.
 * [Model navigation](models/README.md) cross-links the same material by model family.
 * [Chronology](chronology/README.md) keeps the dated campaigns in order, which matters just as much as the hardware split when later reports supersede earlier ones.
 * [Benchmark tree](../../benchmarks/README.md) points to the raw evidence directories and the curated benchmark reports.

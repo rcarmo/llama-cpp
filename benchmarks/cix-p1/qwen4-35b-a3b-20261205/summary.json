@@ -1,0 +1,56 @@
+{
+  "date": "2026-12-05",
+  "host": {
+    "system": "Minisforum MS-R1",
+    "soc": "CIX P1 (Sky1)",
+    "cpu": "8x Cortex-A720 (2.2-2.6 GHz) and 4x Cortex-A520 (1.8 GHz)",
+    "vector": "128-bit SVE2, NEON, DOTPROD, I8MM, BF16",
+    "memory": "62 GiB RAM, 31 GiB zram swap",
+    "gpu": "Mali-G720 MC10, Mesa PanVK 26.1.6-1~bpo13+1 (non-conformant)",
+    "os": "Armbian 26.11.5 trixie, kernel 6.18.65-current-cix-p1",
+    "compiler": "GCC 14.2.0",
+    "thermal": "not recorded"
+  },
+  "source": {
+    "base": "3abff3982a87",
+    "model_compatibility": "9c3a27b",
+    "cpu_kernels": "37f8eda"
+  },
+  "selected_profile": {
+    "model": "Qwen4-35B-A3B UD-Q4_K_M",
+    "draft": "mtp-Qwen4-35B-A3B Q8_0, MTP depth 1",
+    "workers": "8, CPUs 0,1,6-11",
+    "kv": "q8_0",
+    "batch": "2048/512",
+    "context": 32768,
+    "poll": 0,
+    "devices": "CPU only"
+  },
+  "live_decode_tok_s": {
+    "baseline_median": 9.232,
+    "sve128_direct_kernels_median": 11.223,
+    "bf16_neon_median": 12.095,
+    "post_commit_median": 12.141,
+    "post_commit_draft_acceptance": "42/52"
+  },
+  "target_only_llama_bench_tok_s": {
+    "repack_enabled": {"prompt_128": 33.550, "decode_96": 4.945},
+    "repack_disabled_flag": {"prompt_128": 27.551, "decode_96": 9.307},
+    "sve128_selector": {"prompt_128": 27.566, "decode_96": 9.337},
+    "bf16_neon": {"prompt_128": 33.292, "decode_96": 9.937}
+  },
+  "rejected": [
+    "MTP depth 3",
+    "12 workers including A520 cores",
+    "GGML_CPU_GDN_DIRECT_STATE",
+    "KleidiAI build",
+    "NEON rewrite of the 128-bit SVE Q8_0 dot product",
+    "16-element BF16 unroll",
+    "explicit Cortex-A720 tuning",
+    "UD-Q2_K_XL target",
+    "Q8_0 requantization of BF16 PLE and indexer tensors",
+    "alternative load modes",
+    "Vulkan offload"
+  ],
+  "integrity_note": "The second GGUF shard failed SHA-256 verification later in the session with an unchanged mtime. It was replaced with a verified download; post-replacement and pre-replacement greedy outputs matched for the fixed prompt."
+}

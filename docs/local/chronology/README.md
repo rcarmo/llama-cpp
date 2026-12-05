@@ -43,6 +43,10 @@ The dated campaigns below are the quickest way to see what superseded what. Unda
 * 2026-10-23 -- [Upstream merge and model-free validation](../cross-platform/upstream-sync-20261023.md); no weights, service restoration or deployment
 * 2026-10-23 -- [Model-serving removal/status](../intel-i5-1340p/model-serving-status-20261023.md) supersedes older deployment statements. [Flint throughput, strict zero-copy and coding](../../../benchmarks/intel-1340p/flint-zero-copy-20261023/README.md): 50.43/13.09 prompt/decode tok/s; capped coding calibration retained, uncapped coding complete6/6,1053assertions; historical serving state; see current operating status.
 
+## 2026-12
+
+* 2026-12-05 -- [Qwen4-35B-A3B on CIX P1](../cix-p1/qwen4-35b-a3b-20261205.md): fused Qwen4 GGUF loading, 128-bit SVE repack dispatch and AArch64 BF16 dot; live MTP decode 9.232 to 12.141 tok/s; PanVK Vulkan rejected.
+
 ## Retained operational docs
 
 * [Qwen 128K on Sigma](../intel-i5-1340p/intel-1340p-qwen-longctx-runbook.md)
