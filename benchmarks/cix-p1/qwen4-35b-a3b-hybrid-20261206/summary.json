@@ -1,0 +1,44 @@
+{
+  "date": "2026-12-06",
+  "source_commit": "961ce33",
+  "production_commit": "ced17da",
+  "hardware": "Minisforum MS-R1, CIX P1, Mali-G720 MC10",
+  "driver": "Mesa PanVK 26.1.6, non-conformant",
+  "cache_exact_128": {
+    "cpu_baseline_tok_s": 9.858,
+    "static_16_slots_tok_s": 9.879,
+    "static_uploaded_mib": 1201.0,
+    "static_text_equal": true
+  },
+  "slru": {
+    "budget_600_mib": {
+      "tok_s": 1.315,
+      "decode_hit_rate_percent": 10.57,
+      "decode_uploaded_mib": 71132.64,
+      "group_slots": [62, 190, 62]
+    },
+    "budget_2400_mib": {
+      "tok_s": 1.705,
+      "decode_hit_rate_percent": 67.15,
+      "decode_uploaded_mib": 26104.45,
+      "prompt_hit_rate_percent": 11.33,
+      "prompt_uploaded_mib": 3251.77,
+      "group_slots": [254, 766, 254]
+    }
+  },
+  "quantization_288_tokens_mtp": {
+    "q4_k_m_samples_tok_s": [11.048, 9.635, 11.007],
+    "q4_k_m_median_tok_s": 11.007,
+    "iq4_xs_samples_tok_s": [11.817, 11.288, 12.333],
+    "iq4_xs_median_tok_s": 11.817,
+    "iq4_xs_relative_percent": 7.36
+  },
+  "mtp_placement_96_tokens": {
+    "cpu_median_tok_s": 12.13,
+    "vulkan_median_tok_s": 3.326,
+    "acceptance": "42/52"
+  },
+  "deployed": false,
+  "production_restored": true,
+  "thermal_data": false
+}

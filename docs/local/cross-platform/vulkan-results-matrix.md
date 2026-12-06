@@ -5,7 +5,7 @@
 | RTX 3060 Vulkan | NVIDIA 580.173.02 / Tier 2 KHR cooperative matrix | 7,421/7,421 supported common-op cases | 3,070.42 | 132.81 | 1,831 MiB | 65.91 W, 60 C | Measured, accepted full offload |
 | RTX 3060 CUDA | NVIDIA 580.173.02 / CUDA | fixed-model gate | 3,522.81 | 153.38 | 1,836 MiB | 62.50 W, 62 C | Measured, preferred NVIDIA backend |
 | Intel Xe | unmeasured | not run | — | — | — | — | Procedure prepared; hardware unavailable |
-| Mali-G720 MC10 (CIX P1) | Mesa PanVK 26.1.6, non-conformant | 4 `MUL_MAT_ID` failures; run stopped at 180 s | -- | -- | -- | not recorded | Measured 2026-12-05, rejected: device lost with 1-8 layers, out of device memory with 41. [Report](../cix-p1/qwen4-35b-a3b-20261205.md#vulkan) |
+| Mali-G720 MC10 (CIX P1) | Mesa PanVK 26.1.6, non-conformant | single-token MTP and hot-expert paths stable; larger `MUL_MAT_ID` batches still fail | 6.31-26.02 CPU-side prompt range | 1.315-3.326 | not recorded | not recorded | Measured 2026-12-05/06, rejected: full offload loses the device, Vulkan MTP and SLRU cache are too slow. [Report](../cix-p1/qwen4-hybrid-20261206.md) |
 | Adreno / Turnip | unmeasured | not run | — | — | — | — | Procedure prepared; hardware unavailable |
 
 Settings for measured throughput: same source/model, Gemma4 E2B Q4_0, full

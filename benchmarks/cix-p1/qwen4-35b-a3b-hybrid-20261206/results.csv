@@ -1,0 +1,9 @@
+series,configuration,quantization,mtp,tokens,samples_tok_s,median_tok_s,cache_policy,cache_budget_mib,cache_hit_rate,cache_uploaded_mib,status
+cache-exact,CPU baseline,UD-Q4_K_M,off,128,9.858,9.858,none,0,,0,accepted control
+cache-exact,Vulkan static profile 16,UD-Q4_K_M,off,128,9.879,9.879,static,1201,,,no throughput gain
+cache-exact,Vulkan SLRU,UD-Q4_K_M,off,128,1.315,1.315,SLRU,600,10.57%,71132.64,rejected upload cost
+cache-exact,Vulkan SLRU,UD-Q4_K_M,off,128,1.705,1.705,SLRU,2400,67.15%,26104.45,rejected upload cost
+quantization,CPU MTP,UD-Q4_K_M,on,288,11.048 9.635 11.007,11.007,none,0,,0,baseline
+quantization,CPU MTP,UD-IQ4_XS,on,288,11.817 11.288 12.333,11.817,none,0,,0,screened faster
+mtp-placement,CPU draft,UD-Q4_K_M,on,96,12.063 12.162 12.130,12.130,none,0,,0,accepted
+mtp-placement,Vulkan draft,UD-Q4_K_M,on,96,3.307 3.328 3.326,3.326,none,0,,0,rejected slow

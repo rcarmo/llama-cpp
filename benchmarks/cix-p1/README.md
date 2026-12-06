@@ -4,4 +4,5 @@ Evidence for the Minisforum MS-R1 (CIX P1, 8x Cortex-A720 plus 4x Cortex-A520). 
 
 ## Campaigns
 
+* [Qwen4-35B-A3B hybrid placement and UD-IQ4_XS, 6 December 2026](qwen4-35b-a3b-hybrid-20261206/README.md) -- independent MTP placement, static and SLRU hot-expert caches, and the UD-IQ4_XS comparison.
 * [Qwen4-35B-A3B CPU profile and optimization, 5 December 2026](qwen4-35b-a3b-20261205/README.md) -- results CSV, perf and whole-token profiles, Vulkan failures, launcher and model manifest.

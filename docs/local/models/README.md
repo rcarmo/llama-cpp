@@ -7,7 +7,7 @@ The same work can be read by model family instead of by host. That matters whene
 ## Qwen
 
 * Qwen4 35B-A3B
-  * CIX P1: [CPU profile, kernel optimization and MTP service](../cix-p1/qwen4-35b-a3b-20261205.md), [evidence](../../../benchmarks/cix-p1/qwen4-35b-a3b-20261205/README.md)
+  * CIX P1: [CPU profile, kernel optimization and MTP service](../cix-p1/qwen4-35b-a3b-20261205.md), [hybrid placement, hot-expert eviction and UD-IQ4_XS](../cix-p1/qwen4-hybrid-20261206.md), [evidence](../../../benchmarks/cix-p1/qwen4-35b-a3b-20261205/README.md) and [hybrid evidence](../../../benchmarks/cix-p1/qwen4-35b-a3b-hybrid-20261206/README.md)
 * Qwen3.6 35B-A3B
   * RTX 3060: [restoration baseline](../rtx3060/qwen36-async-retune.md), [agentic prefill tuning](../rtx3060/qwen36-agentic-tuning.md)
   * Sigma: [128K runbook](../intel-i5-1340p/intel-1340p-qwen-longctx-runbook.md), [July CPU/Vulkan campaign](../../../benchmarks/intel-1340p/final-report-20260731.md), [Fieldfare report](../../../benchmarks/intel-1340p/qwen-longctx-fieldfare/report.md)
