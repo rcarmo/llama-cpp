@@ -252,11 +252,13 @@ struct llama_moe_cache::impl {
     // views used by copy_experts
     ggml_context_ptr ctx_views;
 
-    impl(const llama_model & model, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size) :
+    impl(const llama_model & model, const std::vector<ggml_backend_t> & backends,
+            const std::vector<ggml_backend_buffer_type_t> & bufts, ggml_backend_dev_t cache_device, size_t size) :
             n_expert_used(model.hparams.n_expert_used_max()), layers(model.layers.size()) {
         for (size_t i = 0; i < backends.size(); ++i) {
             const auto dev_type = ggml_backend_dev_type(ggml_backend_get_device(backends[i]));
-            if (dev_type == GGML_BACKEND_DEVICE_TYPE_GPU || dev_type == GGML_BACKEND_DEVICE_TYPE_IGPU) {
+            if (dev_type == GGML_BACKEND_DEVICE_TYPE_GPU || dev_type == GGML_BACKEND_DEVICE_TYPE_IGPU ||
+                    dev_type == GGML_BACKEND_DEVICE_TYPE_ACCEL) {
                 auto & d = devices.emplace_back();
                 d.backend = backends[i];
                 d.buft    = bufts[i];
@@ -272,13 +274,18 @@ struct llama_moe_cache::impl {
             throw std::runtime_error("MoE cache requires a MoE model");
         }
 
-        // only cache layers that keep all of their experts in host memory, on the device the layer is assigned to
+        // cache GPU layers on their assigned device; CPU-only layers use the selected fallback device
         for (size_t il = 0; il < model.layers.size(); ++il) {
             auto experts = llama_moe_cache_layer_experts(model.layers[il]);
             if (experts.empty() || !std::all_of(experts.begin(), experts.end(), llama_moe_cache_is_host_weight)) {
                 continue;
             }
-            const auto it_dev = std::find_if(devices.begin(), devices.end(), [&](const device & d) { return ggml_backend_get_device(d.backend) == model.dev_layer(il); });
+            auto it_dev = std::find_if(devices.begin(), devices.end(),
+                    [&](const device & d) { return ggml_backend_get_device(d.backend) == model.dev_layer(il); });
+            if (it_dev == devices.end()) {
+                it_dev = std::find_if(devices.begin(), devices.end(),
+                        [&](const device & d) { return ggml_backend_get_device(d.backend) == cache_device; });
+            }
             if (it_dev == devices.end()) {
                 continue;
             }
@@ -633,8 +640,9 @@ struct llama_moe_cache::impl {
     }
 };
 
-llama_moe_cache::llama_moe_cache(const llama_model & model, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size) :
-    pimpl(new impl(model, backends, bufts, size)) {
+llama_moe_cache::llama_moe_cache(const llama_model & model, const std::vector<ggml_backend_t> & backends,
+        const std::vector<ggml_backend_buffer_type_t> & bufts, ggml_backend_dev_t cache_device, size_t size) :
+    pimpl(new impl(model, backends, bufts, cache_device, size)) {
 }
 
 llama_moe_cache::~llama_moe_cache() = default;

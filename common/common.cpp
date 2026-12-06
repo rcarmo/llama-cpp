@@ -1694,6 +1694,9 @@ struct llama_model_params common_model_params_to_llama(common_params & params) {
     if (!params.moe_cache_profile.empty()) {
         mparams.moe_cache_profile = params.moe_cache_profile.c_str();
     }
+    if (!params.moe_cache_device.empty()) {
+        mparams.moe_cache_device = params.moe_cache_device.c_str();
+    }
     mparams.moe_cache_slots = params.moe_cache_slots;
 
     if (params.kv_overrides.empty()) {

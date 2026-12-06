@@ -593,6 +593,7 @@ struct common_params {
     bool load_mtp          = false; // load MTP/NextN layers
 
     std::string moe_cache_profile = ""; // MoE expert cache routing profile CSV (empty = disabled)
+    std::string moe_cache_device  = ""; // MoE expert cache accelerator name (empty = first usable)
     int32_t     moe_cache_slots   = 0;  // MoE expert cache slots per layer (0 = disabled)
 
     bool single_turn       = false; // single turn chat conversation

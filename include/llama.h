@@ -357,8 +357,9 @@ extern "C" {
         // override key-value pairs of the model meta data
         const struct llama_model_kv_override * kv_overrides;
 
-        // MoE expert cache: keep the hottest routed experts per layer resident in GPU memory
+        // MoE expert cache: keep the hottest routed experts per layer resident on an accelerator
         const char * moe_cache_profile; // routing profile CSV from llama-moe-trace (NULL = disabled)
+        const char * moe_cache_device;  // accelerator name for the cache (NULL = first usable accelerator)
         int32_t      moe_cache_slots;   // experts cached per layer (0 = disabled)
 
         // Keep the booleans together to avoid misalignment during copy-by-value.

@@ -2396,10 +2396,10 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     // the video's CPU/GPU overlap possible: one uninterrupted cold CPU chain,
     // one uninterrupted hot GPU chain, and one merge. Keep it decode-only;
     // prompt batches lose more to remapping and merging than overlap saves.
-    const bool use_moe_packs = n_tokens <= 8 && expert_cache && expert_cache->moe_map_hot && !gate_up_exps &&
+    const bool use_moe_packs = n_tokens <= 8 && expert_cache && expert_cache->moe_map_hot &&
         !up_exps_s && !gate_exps_s && !down_exps_s && !up_exps_b && !gate_exps_b &&
-        !down_exps_b && type_op == LLM_FFN_SILU && gate_exps && !weight_before_ffn &&
-        hparams.swiglu_clamp_exp[il] <= 1e-6f;
+        !down_exps_b && !gate_up_exps_b && !post_exp_norm && type_op == LLM_FFN_SILU &&
+        (gate_exps || gate_up_exps) && !weight_before_ffn && hparams.swiglu_clamp_exp[il] <= 1e-6f;
     ggml_tensor * ids_hot = nullptr;
     ggml_tensor * ids_cold = nullptr;
     if (use_moe_packs) {
@@ -2413,25 +2413,57 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
 
     ggml_tensor * up = nullptr;
     ggml_tensor * experts = nullptr;
+    const bool aggregate_moe_packs = use_moe_packs;
 
     if (use_moe_packs) {
-        auto build_pack_chain = [&](ggml_tensor * w_gate, ggml_tensor * w_up, ggml_tensor * w_down, ggml_tensor * ids) {
-            ggml_tensor * gate = ggml_mul_mat_id(ctx0, w_gate, cur, ids);
-            gate->op_params[0] = 1; // mapped IDs may contain -1
-            ggml_tensor * up_p = ggml_mul_mat_id(ctx0, w_up, cur, ids);
-            up_p->op_params[0] = 1;
-            ggml_tensor * act = ggml_swiglu_split(ctx0, gate, up_p);
+        auto build_pack_chain = [&](ggml_tensor * w_gate, ggml_tensor * w_up, ggml_tensor * w_gate_up,
+                                    ggml_tensor * w_down, ggml_tensor * ids) {
+            ggml_tensor * act = nullptr;
+            if (w_gate_up) {
+                ggml_tensor * gate_up = ggml_mul_mat_id(ctx0, w_gate_up, cur, ids);
+                gate_up->op_params[0] = 1; // mapped IDs may contain -1
+                const int64_t n_ff = gate_up->ne[0] / 2;
+                ggml_tensor * gate = ggml_view_3d(ctx0, gate_up, n_ff, gate_up->ne[1], gate_up->ne[2],
+                        gate_up->nb[1], gate_up->nb[2], 0);
+                ggml_tensor * up_p = ggml_view_3d(ctx0, gate_up, n_ff, gate_up->ne[1], gate_up->ne[2],
+                        gate_up->nb[1], gate_up->nb[2], n_ff*gate_up->nb[0]);
+                act = ggml_swiglu_split(ctx0, gate, up_p);
+            } else {
+                ggml_tensor * gate = ggml_mul_mat_id(ctx0, w_gate, cur, ids);
+                gate->op_params[0] = 1;
+                ggml_tensor * up_p = ggml_mul_mat_id(ctx0, w_up, cur, ids);
+                up_p->op_params[0] = 1;
+                act = ggml_swiglu_split(ctx0, gate, up_p);
+            }
             ggml_tensor * down = ggml_mul_mat_id(ctx0, w_down, act, ids);
             down->op_params[0] = 1;
             return down;
         };
 
-        // Build cold first so split order is [CPU cold, GPU hot, merge].
-        ggml_tensor * cold = build_pack_chain(gate_exps, up_exps, down_exps, ids_cold);
+        // Build cold first so split order is [CPU cold, accelerator hot, merge].
+        ggml_tensor * cold = build_pack_chain(gate_exps, up_exps, gate_up_exps, down_exps, ids_cold);
         cb(cold, "ffn_moe_down_cold", il);
-        ggml_tensor * hot = build_pack_chain(expert_cache->ffn_gate_exps_hot, expert_cache->ffn_up_exps_hot, expert_cache->ffn_down_exps_hot, ids_hot);
-        cb(hot, "ffn_moe_down_hot", il);
-        experts = ggml_add(ctx0, cold, hot);
+        ggml_tensor * weighted_cold = ggml_mul(ctx0, cold, weights);
+        ggml_tensor * packed = ggml_view_2d(ctx0, weighted_cold, n_embd, n_tokens,
+                weighted_cold->nb[2], 0);
+        for (uint32_t ie = 1; ie < n_expert_used; ++ie) {
+            packed = ggml_add(ctx0, packed,
+                    ggml_view_2d(ctx0, weighted_cold, n_embd, n_tokens,
+                        weighted_cold->nb[2], ie*weighted_cold->nb[1]));
+        }
+
+        for (uint32_t ie = 0; ie < n_expert_used; ++ie) {
+            ggml_tensor * ids_one = ggml_view_2d(ctx0, ids_hot, 1, n_tokens,
+                    ids_hot->nb[1], ie*ids_hot->nb[0]);
+            ggml_tensor * hot = build_pack_chain(expert_cache->ffn_gate_exps_hot, expert_cache->ffn_up_exps_hot,
+                    expert_cache->ffn_gate_up_exps_hot, expert_cache->ffn_down_exps_hot, ids_one);
+            cb(hot, "ffn_moe_down_hot", il);
+            ggml_tensor * weight_one = ggml_view_3d(ctx0, weights, 1, 1, n_tokens,
+                    weights->nb[1], weights->nb[2], ie*weights->nb[1]);
+            hot = ggml_view_2d(ctx0, ggml_mul(ctx0, hot, weight_one), n_embd, n_tokens, hot->nb[2], 0);
+            packed = ggml_add(ctx0, packed, hot);
+        }
+        experts = packed;
         cb(experts, "ffn_moe_down", il);
         if (cparams.sched_async_cpu) {
             ggml_backend_sched_set_tensor_backend(sched, experts, backend_cpu);
@@ -2600,6 +2632,12 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             experts = ggml_add_id(ctx0, experts, down_exps_b, selected_experts);
             cb(experts, "ffn_moe_down_biased", il);
         }
+    }
+
+    // Packed expert chains are already weighted and aggregated above.
+    if (aggregate_moe_packs) {
+        ggml_build_forward_expand(gf, experts);
+        return experts;
     }
 
     // an expert output can be scaled by a norm weight, then normalized, before the router weights apply

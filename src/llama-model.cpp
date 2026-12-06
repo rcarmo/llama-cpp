@@ -2195,9 +2195,13 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
 void llama_model_base::init_moe_expert_cache() {
     // flags take precedence; env vars kept as a fallback
     const char * profile_path = params.moe_cache_profile;
+    const char * cache_device = params.moe_cache_device;
     int n_slots = params.moe_cache_slots;
     if (profile_path == nullptr || profile_path[0] == '\0') {
         profile_path = getenv("GGML_MOE_CACHE_PROFILE");
+    }
+    if (cache_device == nullptr || cache_device[0] == '\0') {
+        cache_device = getenv("GGML_MOE_CACHE_DEVICE");
     }
     if (n_slots <= 0) {
         const char * slots_env = getenv("GGML_MOE_CACHE_SLOTS");
@@ -2237,12 +2241,35 @@ void llama_model_base::init_moe_expert_cache() {
         return;
     }
 
+    const bool cache_device_requested = cache_device != nullptr && cache_device[0] != '\0';
+    ggml_backend_dev_t requested = cache_device_requested ? ggml_backend_dev_by_name(cache_device) : nullptr;
+    if (cache_device_requested && requested == nullptr) {
+        LLAMA_LOG_WARN("%s: accelerator '%s' is unavailable - expert cache disabled\n", __func__, cache_device);
+        return;
+    }
     ggml_backend_dev_t dev = nullptr;
     for (const auto & d : devices) {
-        if (!d.is_meta) { dev = d.dev; break; }
+        if (d.is_meta) {
+            continue;
+        }
+        if (requested != nullptr && d.dev != requested) {
+            continue;
+        }
+        const auto type = ggml_backend_dev_type(d.dev);
+        if (type == GGML_BACKEND_DEVICE_TYPE_GPU ||
+                type == GGML_BACKEND_DEVICE_TYPE_IGPU ||
+                type == GGML_BACKEND_DEVICE_TYPE_ACCEL) {
+            dev = d.dev;
+            break;
+        }
     }
-    if (dev == nullptr || ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_GPU) {
-        LLAMA_LOG_WARN("%s: no GPU device - expert cache disabled\n", __func__);
+    if (dev == nullptr) {
+        if (cache_device != nullptr && cache_device[0] != '\0') {
+            LLAMA_LOG_WARN("%s: accelerator '%s' is not enabled for this model - expert cache disabled\n",
+                    __func__, cache_device);
+        } else {
+            LLAMA_LOG_WARN("%s: no usable accelerator - expert cache disabled\n", __func__);
+        }
         return;
     }
     ggml_backend_buffer_type_t buft = ggml_backend_dev_buffer_type(dev);
@@ -2251,8 +2278,10 @@ void llama_model_base::init_moe_expert_cache() {
     std::vector<int> pack_layers;
     for (int il = 0; il < (int) layers.size(); il++) {
         const auto & l = layers[il];
-        if (l.ffn_gate_exps && l.ffn_up_exps && l.ffn_down_exps && freq.count(il) &&
-            l.ffn_gate_exps->buffer && ggml_backend_buft_is_host(ggml_backend_buffer_get_type(l.ffn_gate_exps->buffer))) {
+        const ggml_tensor * projection = l.ffn_gate_up_exps ? l.ffn_gate_up_exps : l.ffn_gate_exps;
+        const bool projections_present = l.ffn_down_exps && projection && (l.ffn_gate_up_exps || l.ffn_up_exps);
+        if (projections_present && freq.count(il) && projection->buffer &&
+                ggml_backend_buft_is_host(ggml_backend_buffer_get_type(projection->buffer))) {
             pack_layers.push_back(il);
         }
     }
@@ -2270,18 +2299,23 @@ void llama_model_base::init_moe_expert_cache() {
 
     for (int il : pack_layers) {
         auto & l = layers[il];
-        const ggml_tensor * g = l.ffn_gate_exps;
-        const ggml_tensor * u = l.ffn_up_exps;
+        const ggml_tensor * projection = l.ffn_gate_up_exps ? l.ffn_gate_up_exps : l.ffn_gate_exps;
         const ggml_tensor * d = l.ffn_down_exps;
-        const int64_t n_expert = g->ne[2];
+        const int64_t n_expert = projection->ne[2];
         const int64_t S = std::min<int64_t>(n_slots, n_expert);
-        l.ffn_gate_exps_hot = ggml_new_tensor_3d(ctx, g->type, g->ne[0], g->ne[1], S);
-        l.ffn_up_exps_hot   = ggml_new_tensor_3d(ctx, u->type, u->ne[0], u->ne[1], S);
+        if (l.ffn_gate_up_exps) {
+            l.ffn_gate_up_exps_hot = ggml_new_tensor_3d(ctx, projection->type, projection->ne[0], projection->ne[1], S);
+            ggml_format_name(l.ffn_gate_up_exps_hot, "blk.%d.ffn_gate_up_exps_hot", il);
+        } else {
+            const ggml_tensor * u = l.ffn_up_exps;
+            l.ffn_gate_exps_hot = ggml_new_tensor_3d(ctx, projection->type, projection->ne[0], projection->ne[1], S);
+            l.ffn_up_exps_hot   = ggml_new_tensor_3d(ctx, u->type, u->ne[0], u->ne[1], S);
+            ggml_format_name(l.ffn_gate_exps_hot, "blk.%d.ffn_gate_exps_hot", il);
+            ggml_format_name(l.ffn_up_exps_hot,   "blk.%d.ffn_up_exps_hot",   il);
+        }
         l.ffn_down_exps_hot = ggml_new_tensor_3d(ctx, d->type, d->ne[0], d->ne[1], S);
         l.moe_map_hot       = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, 1, n_expert);
         l.moe_map_cold      = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, 1, n_expert);
-        ggml_format_name(l.ffn_gate_exps_hot, "blk.%d.ffn_gate_exps_hot", il);
-        ggml_format_name(l.ffn_up_exps_hot,   "blk.%d.ffn_up_exps_hot",   il);
         ggml_format_name(l.ffn_down_exps_hot, "blk.%d.ffn_down_exps_hot", il);
         ggml_format_name(l.moe_map_hot,  "blk.%d.moe_map_hot",  il);
         ggml_format_name(l.moe_map_cold, "blk.%d.moe_map_cold", il);
@@ -2293,7 +2327,7 @@ void llama_model_base::init_moe_expert_cache() {
         ggml_free(ctx);
         for (int il : pack_layers) {
             auto & l = layers[il];
-            l.ffn_gate_exps_hot = l.ffn_up_exps_hot = l.ffn_down_exps_hot = nullptr;
+            l.ffn_gate_exps_hot = l.ffn_gate_up_exps_hot = l.ffn_up_exps_hot = l.ffn_down_exps_hot = nullptr;
             l.moe_map_hot = l.moe_map_cold = nullptr;
         }
         return;
@@ -2308,8 +2342,8 @@ void llama_model_base::init_moe_expert_cache() {
     size_t total_bytes = 0;
     for (int il : pack_layers) {
         auto & l = layers[il];
-        const int64_t n_expert = l.ffn_gate_exps->ne[2];
-        const int64_t S = l.ffn_gate_exps_hot->ne[2];
+        const int64_t n_expert = l.ffn_gate_up_exps ? l.ffn_gate_up_exps->ne[2] : l.ffn_gate_exps->ne[2];
+        const int64_t S = l.ffn_gate_up_exps_hot ? l.ffn_gate_up_exps_hot->ne[2] : l.ffn_gate_exps_hot->ne[2];
 
         std::vector<std::pair<int64_t, int32_t>> ranked; // (-count, expert)
         for (const auto & [e, c] : freq[il]) {
@@ -2328,13 +2362,19 @@ void llama_model_base::init_moe_expert_cache() {
             const int32_t e = ranked[s].second;
             map_hot[e]  = (int32_t) s;
             map_cold[e] = -1;
-            const ggml_tensor * srcs[3] = { l.ffn_gate_exps, l.ffn_up_exps, l.ffn_down_exps };
-            ggml_tensor * dsts[3] = { l.ffn_gate_exps_hot, l.ffn_up_exps_hot, l.ffn_down_exps_hot };
-            for (int t = 0; t < 3; t++) {
-                const size_t nb = srcs[t]->nb[2];
+            std::vector<std::pair<const ggml_tensor *, ggml_tensor *>> copies;
+            if (l.ffn_gate_up_exps) {
+                copies.emplace_back(l.ffn_gate_up_exps, l.ffn_gate_up_exps_hot);
+            } else {
+                copies.emplace_back(l.ffn_gate_exps, l.ffn_gate_exps_hot);
+                copies.emplace_back(l.ffn_up_exps, l.ffn_up_exps_hot);
+            }
+            copies.emplace_back(l.ffn_down_exps, l.ffn_down_exps_hot);
+            for (const auto & [src, dst] : copies) {
+                const size_t nb = src->nb[2];
                 slab.resize(nb);
-                ggml_backend_tensor_get(srcs[t], slab.data(), e*nb, nb);
-                ggml_backend_tensor_set(dsts[t], slab.data(), s*nb, nb);
+                ggml_backend_tensor_get(src, slab.data(), e*nb, nb);
+                ggml_backend_tensor_set(dst, slab.data(), s*nb, nb);
                 total_bytes += nb;
             }
         }
@@ -3052,6 +3092,28 @@ bool llama_model::has_tensor_overrides() const {
     return pimpl->has_tensor_overrides;
 }
 
+ggml_backend_dev_t llama_model::moe_cache_device() const {
+    const char * name = params.moe_cache_device;
+    if (name == nullptr || name[0] == '\0') {
+        name = getenv("GGML_MOE_CACHE_DEVICE");
+    }
+    for (const auto & d : devices) {
+        const auto type = ggml_backend_dev_type(d.dev);
+        if (d.is_meta || (type != GGML_BACKEND_DEVICE_TYPE_GPU &&
+                type != GGML_BACKEND_DEVICE_TYPE_IGPU && type != GGML_BACKEND_DEVICE_TYPE_ACCEL)) {
+            continue;
+        }
+        if (name == nullptr || name[0] == '\0' || strcmp(name, ggml_backend_dev_name(d.dev)) == 0) {
+            return d.dev;
+        }
+    }
+    return nullptr;
+}
+
+bool llama_model::uses_host_buffer() const {
+    return !params.no_host;
+}
+
 bool llama_model::handoff_safe_tensor_placement() const {
     return !pimpl->has_tensor_overrides ||
             (arch == LLM_ARCH_FLINT && pimpl->handoff_safe_expert_override);
@@ -3704,6 +3766,7 @@ llama_model_params llama_model_default_params() {
         /*.progress_callback_user_data =*/ nullptr,
         /*.kv_overrides                =*/ nullptr,
         /*.moe_cache_profile           =*/ nullptr,
+        /*.moe_cache_device            =*/ nullptr,
         /*.moe_cache_slots             =*/ 0,
         /*.vocab_only                  =*/ false,
         /*.check_tensors               =*/ false,

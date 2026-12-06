@@ -2788,8 +2788,15 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_env("LLAMA_ARG_MOE_CACHE_PROFILE"));
     add_opt(common_arg(
+        {"--moe-cache-device"}, "DEV",
+        "accelerator name to use for the routed expert cache (default: first usable GPU/accelerator)",
+        [](common_params & params, const std::string & value) {
+            params.moe_cache_device = value;
+        }
+    ).set_env("LLAMA_ARG_MOE_CACHE_DEVICE"));
+    add_opt(common_arg(
         {"--moe-cache-slots"}, "N",
-        "number of routed experts per layer to keep resident in GPU memory (default: 0 = disabled)",
+        "number of routed experts per layer to keep resident on the accelerator (default: 0 = disabled)",
         [](common_params & params, int value) {
             if (value < 0) {
                 throw std::invalid_argument("invalid value");
