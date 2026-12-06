@@ -1,6 +1,6 @@
 # Qwen4 hybrid placement and hot-expert cache on CIX P1
 
-Date: 6 December 2026. Source: `961ce33`. The production service remained on the previously verified CPU-only runtime from `ced17da` and was restored after every trial.
+Date: 6 December 2026. Source: `961ce33`. Trials used the CPU-only runtime and restored the service after every run. After the screening, production switched to UD-IQ4_XS while retaining the verified `37f8eda` runtime and CPU MTP settings.
 
 Evidence and reproduction: [benchmark campaign](../../../benchmarks/cix-p1/qwen4-35b-a3b-hybrid-20261206/README.md).
 
@@ -9,9 +9,9 @@ Evidence and reproduction: [benchmark campaign](../../../benchmarks/cix-p1/qwen4
 - PanVK MTP is correct for the exercised single-token path, but slow: 3.326 tok/s versus 12.130 tok/s for an A720 CPU draft.
 - A static Vulkan cache with 16 hot experts per layer uploaded 1,201 MiB. It produced byte-identical text and measured 9.879 tok/s versus 9.858 tok/s for the same 128-token CPU generation. This is no throughput gain.
 - The SLRU cache did not help. At 600 MiB it hit 10.57% of decode expert references, uploaded 71,132.64 MiB and ran at 1.315 tok/s. At 2,400 MiB it reached a 67.15% hit rate, uploaded 26,104.45 MiB and ran at 1.705 tok/s.
-- Unsloth UD-IQ4_XS is the useful candidate. CPU MTP generated 288 tokens over three distinct prompts at an 11.817 tok/s median, compared with 11.007 tok/s for UD-Q4_K_M. Treat the 7.4% difference as a screening result until it is repeated with the service workload and correctness gates.
+- Unsloth UD-IQ4_XS was the useful candidate. CPU MTP generated 288 tokens over three distinct prompts at an 11.817 tok/s median, compared with 11.007 tok/s for UD-Q4_K_M. The production fixed 96-token request then qualified at an 11.829 tok/s median with 40/54 accepted drafts.
 
-The production unit was not changed and is still UD-Q4_K_M with CPU MTP on the eight A720 cores.
+The production unit is now UD-IQ4_XS with CPU MTP on the eight A720 cores. `qwen4-35b-a3b-iq4-xs` is canonical and the old `qwen4-35b-a3b-q4-k-m` name remains as a compatibility alias.
 
 ## What changed
 
@@ -42,7 +42,7 @@ The 288-token MTP workload produced:
 | UD-Q4_K_M | 11.048, 9.635, 11.007 | 11.007 |
 | UD-IQ4_XS | 11.817, 11.288, 12.333 | 11.817 |
 
-The workload used three different prompts: heterogeneous CPU optimization, cancellation protocol design, and MoE cache policy comparison. Each prompt generated 96 tokens. The MTP acceptance was 35-42 per request, depending on the target response trajectory. No quality, perplexity or reference-logit comparison was run.
+The workload used three different prompts: heterogeneous CPU optimization, cancellation protocol design, and MoE cache policy comparison. Each prompt generated 96 tokens. The MTP acceptance was 35-42 per request, depending on the target response trajectory. No quality, perplexity or reference-logit comparison was run. Production then passed a fixed-prompt qualification at 11.829 tok/s and a Pi `off` smoke.
 
 ## Vulkan limits and NPU
 
@@ -52,4 +52,4 @@ The firmware reports `NPU0`, but Linux exposes no NPU kernel module or userspace
 
 ## Decision
 
-Keep the deployed CPU MTP service. Do not enable Vulkan MTP or SLRU expert caching on PanVK. Keep UD-IQ4_XS as the preferred next confirmation candidate if lower weight traffic remains important; it is not deployed.
+Keep UD-IQ4_XS with CPU MTP in production. Do not enable Vulkan MTP, Vulkan static hot-expert residency or SLRU expert caching on PanVK. Retain the verified UD-Q4_K_M unit as the rollback model.

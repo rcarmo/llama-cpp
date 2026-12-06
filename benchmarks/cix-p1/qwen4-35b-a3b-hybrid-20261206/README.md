@@ -2,15 +2,15 @@
 
 [Report](../../../docs/local/cix-p1/qwen4-hybrid-20261206.md): Vulkan placement controls, PanVK fixes, static hot-expert cache, SLRU eviction and the Unsloth UD-IQ4_XS quantization.
 
-Source: `961ce33`. The production service remained CPU-only on `ced17da`; this campaign did not deploy a candidate binary.
+Source: `961ce33`. The CPU-only runtime remains pinned at `37f8eda`. The IQ4_XS target was enabled in production on 6 December 2026; the Vulkan and hot-cache candidates were not deployed.
 
 ## Conclusion
 
 PanVK can now run a single-token MTP model and the hot-expert `MUL_MAT_ID` path without a device reset. It is not fast enough to replace the CPU path. A static 16-slot expert cache measured 9.879 tok/s against a 9.858 tok/s CPU baseline for the same 128-token generation. A 2,400 MiB SLRU cache reached a 67.15% decode hit rate but measured only 1.705 tok/s. The 26,104.45 MiB of decode uploads made eviction too expensive.
 
-Unsloth UD-IQ4_XS was the best quantization screened. With CPU MTP, it generated 288 tokens over three distinct prompts at an 11.817 tok/s median. UD-Q4_K_M measured 11.007 tok/s on the same sequence. The 7.4% difference is a three-sample screening result, not a deployment decision.
+Unsloth UD-IQ4_XS was the best quantization screened. With CPU MTP, it generated 288 tokens over three distinct prompts at an 11.817 tok/s median. UD-Q4_K_M measured 11.007 tok/s on the same sequence. Production then qualified the fixed 96-token service request at an 11.829 tok/s median and accepted 40/54 drafts.
 
-- [Results CSV](results.csv), [summary JSON](summary.json) and [model manifest](models.json).
+- [Results CSV](results.csv), [summary JSON](summary.json), [model manifest](models.json) and [service qualification](service-qualification.json).
 - [Prior-feature reuse checklist](reuse.md).
 - [Raw request responses and cache logs](evidence/).
 - [Reproduction scripts](reproduce/).

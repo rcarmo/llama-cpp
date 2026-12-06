@@ -1,6 +1,6 @@
 # Qwen4 service runbook (CIX P1)
 
-Permanent user service for Qwen4-35B-A3B UD-Q4_K_M with Q8_0 MTP on the CIX P1. Installed and qualified on 5 December 2026. Measurements and tuning history are in the [campaign report](qwen4-35b-a3b-20261205.md).
+Permanent user service for Qwen4-35B-A3B UD-IQ4_XS with Q8_0 MTP on the CIX P1. The IQ4_XS model was enabled on 6 December 2026 after the [hybrid placement campaign](qwen4-hybrid-20261206.md). The 5 December UD-Q4_K_M profile remains the fallback.
 
 | Item | Value |
 |---|---|
@@ -9,11 +9,11 @@ Permanent user service for Qwen4-35B-A3B UD-Q4_K_M with Q8_0 MTP on the CIX P1. 
 | Installed unit | `~/.config/systemd/user/llama-qwen4-cix-p1.service` |
 | Boot start | `WantedBy=default.target`, unit enabled, `loginctl` linger enabled for `me` |
 | Endpoint | `http://192.168.1.209:9931/` (Web UI), `/v1/...` OpenAI API, `/health` |
-| Model alias | `qwen4-35b-a3b-q4-k-m` |
+| Model alias | `qwen4-35b-a3b-iq4-xs` (`qwen4-35b-a3b-q4-k-m` remains a compatibility alias) |
 | Runtime | `~/.local/lib/llama-qwen4/current` -> `37f8eda` |
-| Models | `~/models/Qwen4-35B-A3B/` ([manifest](../../../benchmarks/cix-p1/qwen4-35b-a3b-20261205/models.json)) |
-| Qualification | [service-qualification.json](../../../benchmarks/cix-p1/qwen4-35b-a3b-20261205/service-qualification.json) |
-| Pi provider | `local-qwen4/qwen4-35b-a3b-q4-k-m` in `~/.pi/agent/models.json` ([Register Pi](#register-pi)) |
+| Models | `~/models/Qwen4-35B-A3B-IQ4_XS/`, draft in `~/models/Qwen4-35B-A3B/` ([manifest](../../../benchmarks/cix-p1/qwen4-35b-a3b-hybrid-20261206/models.json)) |
+| Qualification | [service-qualification.json](../../../benchmarks/cix-p1/qwen4-35b-a3b-hybrid-20261206/service-qualification.json) |
+| Pi provider | `local-qwen4/qwen4-35b-a3b-iq4-xs` in `~/.pi/agent/models.json` ([Register Pi](#register-pi)) |
 
 The service listens on all interfaces with no API key, and CORS allows all origins. The owner accepted LAN exposure. Do not forward this port outside the LAN.
 
@@ -23,7 +23,7 @@ This is the exact installed unit. The repository copy is authoritative.
 
 ```ini
 [Unit]
-Description=Qwen4-35B-A3B UD-Q4_K_M with MTP on CIX P1 (CPU, LAN Web UI on port 9931)
+Description=Qwen4-35B-A3B UD-IQ4_XS with MTP on CIX P1 (CPU, LAN Web UI on port 9931)
 Documentation=https://github.com/rcarmo/llama-cpp/blob/master/docs/local/cix-p1/qwen4-service-runbook.md
 After=network-online.target
 Wants=network-online.target
@@ -37,7 +37,7 @@ Environment=MALLOC_ARENA_MAX=2
 # Cortex-A720 cores only. CPUs 2-5 are Cortex-A520 and slow the worker pool.
 CPUAffinity=0 1 6-11
 ExecStart=%h/.local/lib/llama-qwen4/current/bin/llama-server \
-    --model %h/models/Qwen4-35B-A3B/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf \
+    --model %h/models/Qwen4-35B-A3B-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf \
     --spec-draft-model %h/models/Qwen4-35B-A3B/mtp-Qwen4-35B-A3B-Q8_0.gguf \
     --spec-type draft-mtp --spec-draft-n-min 1 --spec-draft-n-max 1 \
     --host 0.0.0.0 --port 9931 --webui \
@@ -46,12 +46,12 @@ ExecStart=%h/.local/lib/llama-qwen4/current/bin/llama-server \
     --batch-size 2048 --ubatch-size 512 --cache-prompt \
     --cache-type-k q8_0 --cache-type-v q8_0 \
     --device none --spec-draft-device none --n-gpu-layers 0 --n-gpu-layers-draft 0 \
-    --alias qwen4-35b-a3b-q4-k-m
+    --alias qwen4-35b-a3b-iq4-xs,qwen4-35b-a3b-q4-k-m
 Restart=on-failure
 RestartSec=10
 TimeoutStopSec=90
 KillSignal=SIGTERM
-# Model pages are file-backed; 52G leaves room for the 35 GB mapping, K/V and buffers.
+# Model pages are file-backed; 52G leaves room for the 30 GB mapping, K/V and buffers.
 MemoryMax=52G
 MemorySwapMax=0
 TasksMax=256
@@ -77,11 +77,11 @@ WantedBy=default.target
 
 | Option | Reason |
 |---|---|
-| `--model ...00001-of-00002.gguf` | First shard; llama.cpp loads the second shard by name. |
+| `--model ...UD-IQ4_XS...00001-of-00002.gguf` | First IQ4_XS shard; llama.cpp loads the matching second shard by name. The 288-token mixed workload screened 11.817 tok/s. |
 | `--spec-draft-model mtp-...Q8_0.gguf` | Separate Q8_0 MTP head published with the model. |
 | `--spec-type draft-mtp` | Native MTP speculation. |
 | `--spec-draft-n-min 1 --spec-draft-n-max 1` | Depth 1 measured 9.232 tok/s against 7.173 at the default depth 3 (pre-optimization build). |
-| `--alias` | Stable model name in the API and UI. |
+| `--alias` | `iq4-xs` is canonical. The old `q4-k-m` alias remains accepted for existing clients. |
 
 ### Network and UI
 
@@ -115,7 +115,7 @@ WantedBy=default.target
 |---|---|
 | `Restart=on-failure`, `RestartSec=10` | Restart after crashes; a SIGKILL test restarted it in 10 s. |
 | `TimeoutStopSec=90` | Lets an in-flight request finish. |
-| `MemoryMax=52G` | Above the model mapping (about 35 GB once fully faulted), K/V and compute buffers, below the 62 GiB RAM. Model pages are charged to the cgroup that first reads them. |
+| `MemoryMax=52G` | Above the IQ4_XS model mapping (about 30 GB once fully faulted), K/V and compute buffers, below the 62 GiB RAM. Model pages are charged to the cgroup that first reads them. |
 | `MemorySwapMax=0` | Keeps the K/V cache out of zram. |
 | `NoNewPrivileges`, `PrivateTmp` | Basic hardening; both work in this user manager. |
 
@@ -178,8 +178,8 @@ jq '.["$schema"] = "https://pi.dev/schemas/models.schema.json" | .providers["loc
     }
   },
   "models": [{
-    "id": "qwen4-35b-a3b-q4-k-m",
-    "name": "Qwen4 35B-A3B UD-Q4_K_M + MTP (local, CIX P1)",
+    "id": "qwen4-35b-a3b-iq4-xs",
+    "name": "Qwen4 35B-A3B UD-IQ4_XS + MTP (local, CIX P1)",
     "reasoning": true,
     "thinkingLevelMap": {"off": "off", "minimal": null, "low": "low", "medium": null, "high": "high", "xhigh": "xhigh"},
     "input": ["text"],
@@ -211,19 +211,19 @@ The registration does not change `defaultProvider` or `defaultModel` in `setting
 
 ```bash
 pi --list-models local-qwen4
-pi --model local-qwen4/qwen4-35b-a3b-q4-k-m
+pi --model local-qwen4/qwen4-35b-a3b-iq4-xs
 ```
 
-Or choose **local-qwen4 / qwen4-35b-a3b-q4-k-m** from `/model` inside Pi.
+Or choose **local-qwen4 / qwen4-35b-a3b-iq4-xs** from `/model` inside Pi.
 
 Check it with isolated requests that do not touch the current session:
 
 ```bash
-pi --no-session --model local-qwen4/qwen4-35b-a3b-q4-k-m --thinking off --print 'Reply with exactly: local model ok'
-pi --no-session --model local-qwen4/qwen4-35b-a3b-q4-k-m --thinking low --print "Use bash to run 'uname -m' and report the architecture."
+pi --no-session --model local-qwen4/qwen4-35b-a3b-iq4-xs --thinking off --print 'Reply with exactly: iq4 production ok'
+pi --no-session --model local-qwen4/qwen4-35b-a3b-iq4-xs --thinking low --print "Use bash to run 'uname -m' and report the architecture."
 ```
 
-Checked on 6 December 2026 with Pi 1.8.0: `off`, `low` and `high` thinking levels answered correctly; `read` and `bash` tool calls ran; `high` returned reasoning separately from the answer. The documented merge reproduced the tested provider exactly. A new Pi session waited 51-59 s for its first answer while the server processed Pi's system prompt at about 30 tok/s; when the server still held that prefix, a new session answered in 23 s. Later turns reuse the cached prefix. The service has one slot shared with the Web UI, so concurrent requests queue.
+Checked on 6 December 2026 with Pi 1.8.0: `off`, `low` and `high` thinking levels answered correctly; `read` and `bash` tool calls ran; `high` returned reasoning separately from the answer. The IQ4_XS registration passed a new-session `off` smoke with `iq4 production ok`. The first Pi system prompt may take tens of seconds before later turns reuse the cached prefix. The service has one slot shared with the Web UI, so concurrent requests queue.
 
 To remove the provider, restore the backup or run `jq 'del(.providers["local-qwen4"])'` on `models.json` through the same temporary-file steps.
 
@@ -244,14 +244,14 @@ After any change, check all of the following:
 
 1. `/health` returns `{"status":"ok"}`.
 2. `grep Cpus_allowed_list /proc/$(systemctl --user show -p MainPID --value llama-qwen4-cix-p1.service)/status` shows `0-1,6-11`.
-3. The fixed 96-token request from the [benchmark README](../../../benchmarks/cix-p1/qwen4-35b-a3b-20261205/README.md) returns about 12 tok/s with about 42/52 accepted drafts.
+3. The fixed 96-token request from the [hybrid benchmark](../../../benchmarks/cix-p1/qwen4-35b-a3b-hybrid-20261206/README.md) returns about 11.8 tok/s with 40/54 accepted drafts.
 4. `The capital of France is` continues with ` Paris.`.
-5. `http://192.168.1.209:9931/` returns HTTP 200.
+5. `curl --compressed http://192.168.1.209:9931/` returns HTTP 200; the embedded UI is gzip-only in this runtime.
 
-Qualification on 5 December 2026: first install 12.066, 12.059 and 12.054 tok/s (median 12.059); final unit 12.085, 12.081 and 12.100 tok/s (median 12.085); 42/52 drafts on each run, `Paris` smoke passed, LAN UI HTTP 200, restart after SIGKILL passed.
+IQ4_XS qualification on 6 December 2026: 11.790, 11.837 and 11.829 tok/s (median 11.829); 40/54 drafts on each run. The `Paris` smoke passed, the canonical and compatibility API aliases were present, Pi returned `iq4 production ok`, and the embedded Web UI returned HTTP 200 when gzip was accepted. The 5 December UD-Q4_K_M unit remains the rollback model.
 
 ## Roll back
 
-Point `current` at the previous runtime directory and restart the service. Keep at least one known-good runtime under `~/.local/lib/llama-qwen4/`. To stop serving, run `systemctl --user disable --now llama-qwen4-cix-p1.service`.
+This deployment changed the model, not the runtime binary. To roll back the model, restore the saved installed-unit backup or replace the IQ4_XS `--model` path and canonical alias with the UD-Q4_K_M values, then reload and restart the service. Keep at least one known-good runtime under `~/.local/lib/llama-qwen4/`. To stop serving, run `systemctl --user disable --now llama-qwen4-cix-p1.service`.
 
 The background launcher [run-qwen4-server.sh](../../../benchmarks/cix-p1/qwen4-35b-a3b-20261205/run-qwen4-server.sh) is retained as campaign evidence. Do not run it while the service owns port 9931.

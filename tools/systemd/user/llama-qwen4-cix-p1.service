@@ -1,5 +1,5 @@
 [Unit]
-Description=Qwen4-35B-A3B UD-Q4_K_M with MTP on CIX P1 (CPU, LAN Web UI on port 9931)
+Description=Qwen4-35B-A3B UD-IQ4_XS with MTP on CIX P1 (CPU, LAN Web UI on port 9931)
 Documentation=https://github.com/rcarmo/llama-cpp/blob/master/docs/local/cix-p1/qwen4-service-runbook.md
 After=network-online.target
 Wants=network-online.target
@@ -13,7 +13,7 @@ Environment=MALLOC_ARENA_MAX=2
 # Cortex-A720 cores only. CPUs 2-5 are Cortex-A520 and slow the worker pool.
 CPUAffinity=0 1 6-11
 ExecStart=%h/.local/lib/llama-qwen4/current/bin/llama-server \
-    --model %h/models/Qwen4-35B-A3B/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf \
+    --model %h/models/Qwen4-35B-A3B-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf \
     --spec-draft-model %h/models/Qwen4-35B-A3B/mtp-Qwen4-35B-A3B-Q8_0.gguf \
     --spec-type draft-mtp --spec-draft-n-min 1 --spec-draft-n-max 1 \
     --host 0.0.0.0 --port 9931 --webui \
@@ -22,12 +22,12 @@ ExecStart=%h/.local/lib/llama-qwen4/current/bin/llama-server \
     --batch-size 2048 --ubatch-size 512 --cache-prompt \
     --cache-type-k q8_0 --cache-type-v q8_0 \
     --device none --spec-draft-device none --n-gpu-layers 0 --n-gpu-layers-draft 0 \
-    --alias qwen4-35b-a3b-q4-k-m
+    --alias qwen4-35b-a3b-iq4-xs,qwen4-35b-a3b-q4-k-m
 Restart=on-failure
 RestartSec=10
 TimeoutStopSec=90
 KillSignal=SIGTERM
-# Model pages are file-backed; 52G leaves room for the 35 GB mapping, K/V and buffers.
+# Model pages are file-backed; 52G leaves room for the 30 GB mapping, K/V and buffers.
 MemoryMax=52G
 MemorySwapMax=0
 TasksMax=256
