@@ -13,6 +13,7 @@ Permanent user service for Qwen4-35B-A3B UD-Q4_K_M with Q8_0 MTP on the CIX P1. 
 | Runtime | `~/.local/lib/llama-qwen4/current` -> `37f8eda` |
 | Models | `~/models/Qwen4-35B-A3B/` ([manifest](../../../benchmarks/cix-p1/qwen4-35b-a3b-20261205/models.json)) |
 | Qualification | [service-qualification.json](../../../benchmarks/cix-p1/qwen4-35b-a3b-20261205/service-qualification.json) |
+| Pi provider | `local-qwen4/qwen4-35b-a3b-q4-k-m` in `~/.pi/agent/models.json` ([Register Pi](#register-pi)) |
 
 The service listens on all interfaces with no API key, and CORS allows all origins. The owner accepted LAN exposure. Do not forward this port outside the LAN.
 
@@ -147,6 +148,84 @@ sudo loginctl enable-linger me   # already enabled on this host
 ```
 
 A new runtime is not live until the service restarts. Never point `current` at the agent build tree: later agent builds would change the live binary.
+
+## Register Pi
+
+Pi on this host uses the service as the `local-qwen4` provider through the OpenAI-compatible endpoint. Pi's built-in llama.cpp provider expects a router (`llama serve`); this service runs one model, so it is registered in `models.json`.
+
+Back up the registry, then merge only the `local-qwen4` provider:
+
+```bash
+set -euo pipefail
+models="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/models.json"
+[ -f "$models" ] || printf '{"providers":{}}\n' > "$models"
+cp -a "$models" "$models.bak-local-qwen4-$(date +%Y%m%dT%H%M%S)"
+tmp=$(mktemp "${models}.tmp.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+jq '.["$schema"] = "https://pi.dev/schemas/models.schema.json" | .providers["local-qwen4"] = {
+  "name": "Local Qwen4 (CIX P1)",
+  "baseUrl": "http://127.0.0.1:9931/v1",
+  "api": "openai-completions",
+  "apiKey": "none",
+  "compat": {
+    "supportsStore": false,
+    "supportsDeveloperRole": false,
+    "maxTokensField": "max_tokens",
+    "thinkingFormat": "chat-template",
+    "chatTemplateKwargs": {
+      "enable_thinking": {"$var": "thinking.enabled"},
+      "reasoning_effort": {"$var": "thinking.effort"}
+    }
+  },
+  "models": [{
+    "id": "qwen4-35b-a3b-q4-k-m",
+    "name": "Qwen4 35B-A3B UD-Q4_K_M + MTP (local, CIX P1)",
+    "reasoning": true,
+    "thinkingLevelMap": {"off": "off", "minimal": null, "low": "low", "medium": null, "high": "high", "xhigh": "xhigh"},
+    "input": ["text"],
+    "contextWindow": 32768,
+    "maxTokens": 8192,
+    "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}
+  }]
+}' "$models" > "$tmp"
+jq empty "$tmp"
+chmod --reference="$models" "$tmp"
+mv "$tmp" "$models"
+trap - EXIT
+```
+
+| Setting | Reason |
+|---|---|
+| `baseUrl` | Pi runs on the same host. Other LAN clients can use `http://192.168.1.209:9931/v1`. |
+| `apiKey: "none"` | Pi needs a resolvable credential; the server has no API key and ignores it. |
+| `supportsStore`, `supportsDeveloperRole` | The server does not use `store`, and the Qwen4 template has no `developer` role. |
+| `maxTokensField: "max_tokens"` | Uses the classic field name the server accepts. |
+| `thinkingFormat: "chat-template"` | Sends thinking control as `chat_template_kwargs`, which the server passes to the Jinja template. |
+| `enable_thinking` and `reasoning_effort` | The Qwen4 template raises `Conflicting thinking settings` when only `reasoning_effort=off` is sent, because the server defaults `enable_thinking` to true. Sending both keeps them consistent. |
+| `thinkingLevelMap` | The template accepts `off`, `low`, `high` and `xhigh` only. Pi's `minimal` and `medium` levels are hidden. |
+| `contextWindow: 32768` | Matches `--ctx-size` in the unit. |
+| `maxTokens: 8192` | Leaves room for prompt and tool history in the 32K context. |
+| `input: ["text"]` | The service loads no multimodal projector. |
+
+The registration does not change `defaultProvider` or `defaultModel` in `settings.json`. Select the model per session:
+
+```bash
+pi --list-models local-qwen4
+pi --model local-qwen4/qwen4-35b-a3b-q4-k-m
+```
+
+Or choose **local-qwen4 / qwen4-35b-a3b-q4-k-m** from `/model` inside Pi.
+
+Check it with isolated requests that do not touch the current session:
+
+```bash
+pi --no-session --model local-qwen4/qwen4-35b-a3b-q4-k-m --thinking off --print 'Reply with exactly: local model ok'
+pi --no-session --model local-qwen4/qwen4-35b-a3b-q4-k-m --thinking low --print "Use bash to run 'uname -m' and report the architecture."
+```
+
+Checked on 6 December 2026 with Pi 1.8.0: `off`, `low` and `high` thinking levels answered correctly; `read` and `bash` tool calls ran; `high` returned reasoning separately from the answer. The documented merge reproduced the tested provider exactly. A new Pi session waited 51-59 s for its first answer while the server processed Pi's system prompt at about 30 tok/s; when the server still held that prefix, a new session answered in 23 s. Later turns reuse the cached prefix. The service has one slot shared with the Web UI, so concurrent requests queue.
+
+To remove the provider, restore the backup or run `jq 'del(.providers["local-qwen4"])'` on `models.json` through the same temporary-file steps.
 
 ## Operate
 

@@ -6,7 +6,7 @@ Armbian AArch64 host with a CIX P1 SoC: eight Cortex-A720 cores, four Cortex-A52
 
 ## Operations
 
-* [Qwen4 service runbook](qwen4-service-runbook.md) -- exact unit file, option rationale, install, verification and rollback.
+* [Qwen4 service runbook](qwen4-service-runbook.md) -- exact unit file, option rationale, install, verification, rollback and the Pi `local-qwen4` provider registration.
 
 ## Reports
 

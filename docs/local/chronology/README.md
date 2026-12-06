@@ -46,6 +46,7 @@ The dated campaigns below are the quickest way to see what superseded what. Unda
 ## 2026-12
 
 * 2026-12-05 -- [Qwen4-35B-A3B on CIX P1](../cix-p1/qwen4-35b-a3b-20261205.md): fused Qwen4 GGUF loading, 128-bit SVE repack dispatch and AArch64 BF16 dot; live MTP decode 9.232 to 12.141 tok/s; PanVK Vulkan rejected.
+* 2026-12-06 -- [Pi registration for the CIX P1 Qwen4 service](../cix-p1/qwen4-service-runbook.md#register-pi): `local-qwen4` provider with thinking and tool calls checked; the hosted default model is unchanged.
 
 ## Retained operational docs
 
