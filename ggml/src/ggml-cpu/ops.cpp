@@ -1,3 +1,6 @@
+#define GGML_COMMON_DECL_CPP
+#include "ggml-common.h"
+
 #include "ops.h"
 
 #include "ggml-cpu.h"
@@ -9567,6 +9570,378 @@ static void ggml_flash_attn_ext_reduce_partials(
     }
 }
 
+#if defined(__ARM_NEON) && defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
+// Flash attention for Q8_0 K/V with grouped-query sharing.
+// One work item = one KV head, a tile of query tokens and a KV range. All query heads of the
+// KV head share each K row load and each V row dequant; scores and P*V run per KV tile.
+
+static constexpr int FA_Q8_MAX_Q  = 32; // queries (heads x tokens) per item
+static constexpr int FA_Q8_TILE   = 16; // KV positions per tile
+
+static inline float fa_q8_dot(const block_q8_0 * GGML_RESTRICT x, const block_q8_0 * GGML_RESTRICT y, int nb) {
+    float32x4_t acc0 = vdupq_n_f32(0.0f);
+    float32x4_t acc1 = vdupq_n_f32(0.0f);
+    int ib = 0;
+    for (; ib + 1 < nb; ib += 2) {
+        const int32x4_t p0 = vdotq_s32(vdotq_s32(vdupq_n_s32(0), vld1q_s8(x[ib].qs), vld1q_s8(y[ib].qs)), vld1q_s8(x[ib].qs + 16), vld1q_s8(y[ib].qs + 16));
+        const int32x4_t p1 = vdotq_s32(vdotq_s32(vdupq_n_s32(0), vld1q_s8(x[ib + 1].qs), vld1q_s8(y[ib + 1].qs)), vld1q_s8(x[ib + 1].qs + 16), vld1q_s8(y[ib + 1].qs + 16));
+        acc0 = vmlaq_n_f32(acc0, vcvtq_f32_s32(p0), GGML_CPU_FP16_TO_FP32(x[ib].d)*GGML_CPU_FP16_TO_FP32(y[ib].d));
+        acc1 = vmlaq_n_f32(acc1, vcvtq_f32_s32(p1), GGML_CPU_FP16_TO_FP32(x[ib + 1].d)*GGML_CPU_FP16_TO_FP32(y[ib + 1].d));
+    }
+    for (; ib < nb; ++ib) {
+        const int32x4_t p0 = vdotq_s32(vdotq_s32(vdupq_n_s32(0), vld1q_s8(x[ib].qs), vld1q_s8(y[ib].qs)), vld1q_s8(x[ib].qs + 16), vld1q_s8(y[ib].qs + 16));
+        acc0 = vmlaq_n_f32(acc0, vcvtq_f32_s32(p0), GGML_CPU_FP16_TO_FP32(x[ib].d)*GGML_CPU_FP16_TO_FP32(y[ib].d));
+    }
+    return vaddvq_f32(vaddq_f32(acc0, acc1));
+}
+
+static inline void fa_q8_dequant_row(const block_q8_0 * GGML_RESTRICT x, float * GGML_RESTRICT y, int nb) {
+    for (int ib = 0; ib < nb; ++ib) {
+        const float32x4_t d = vdupq_n_f32(GGML_CPU_FP16_TO_FP32(x[ib].d));
+        for (int h = 0; h < 2; ++h) {
+            const int8x16_t q = vld1q_s8(x[ib].qs + 16*h);
+            const int16x8_t lo = vmovl_s8(vget_low_s8(q));
+            const int16x8_t hi = vmovl_s8(vget_high_s8(q));
+            float * o = y + ib*QK8_0 + 16*h;
+            vst1q_f32(o + 0,  vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(lo))),  d));
+            vst1q_f32(o + 4,  vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(lo))), d));
+            vst1q_f32(o + 8,  vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(hi))),  d));
+            vst1q_f32(o + 12, vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(hi))), d));
+        }
+    }
+}
+
+// acc[q][0..DV) += sum_j P[q][j] * V[j][0..DV), for nq queries and n positions
+static inline void fa_q8_pv(float * GGML_RESTRICT acc, const float * GGML_RESTRICT P, const float * GGML_RESTRICT V,
+                            int nq, int n, int64_t DV) {
+    int qi = 0;
+    for (; qi + 3 < nq; qi += 4) {
+        const float * p0 = P + (qi + 0)*FA_Q8_TILE;
+        const float * p1 = P + (qi + 1)*FA_Q8_TILE;
+        const float * p2 = P + (qi + 2)*FA_Q8_TILE;
+        const float * p3 = P + (qi + 3)*FA_Q8_TILE;
+        float * a0 = acc + (qi + 0)*DV;
+        float * a1 = acc + (qi + 1)*DV;
+        float * a2 = acc + (qi + 2)*DV;
+        float * a3 = acc + (qi + 3)*DV;
+        for (int64_t d = 0; d < DV; d += 8) {
+            float32x4_t c00 = vld1q_f32(a0 + d), c01 = vld1q_f32(a0 + d + 4);
+            float32x4_t c10 = vld1q_f32(a1 + d), c11 = vld1q_f32(a1 + d + 4);
+            float32x4_t c20 = vld1q_f32(a2 + d), c21 = vld1q_f32(a2 + d + 4);
+            float32x4_t c30 = vld1q_f32(a3 + d), c31 = vld1q_f32(a3 + d + 4);
+            for (int j = 0; j < n; ++j) {
+                const float32x4_t v0 = vld1q_f32(V + j*DV + d);
+                const float32x4_t v1 = vld1q_f32(V + j*DV + d + 4);
+                c00 = vfmaq_n_f32(c00, v0, p0[j]); c01 = vfmaq_n_f32(c01, v1, p0[j]);
+                c10 = vfmaq_n_f32(c10, v0, p1[j]); c11 = vfmaq_n_f32(c11, v1, p1[j]);
+                c20 = vfmaq_n_f32(c20, v0, p2[j]); c21 = vfmaq_n_f32(c21, v1, p2[j]);
+                c30 = vfmaq_n_f32(c30, v0, p3[j]); c31 = vfmaq_n_f32(c31, v1, p3[j]);
+            }
+            vst1q_f32(a0 + d, c00); vst1q_f32(a0 + d + 4, c01);
+            vst1q_f32(a1 + d, c10); vst1q_f32(a1 + d + 4, c11);
+            vst1q_f32(a2 + d, c20); vst1q_f32(a2 + d + 4, c21);
+            vst1q_f32(a3 + d, c30); vst1q_f32(a3 + d + 4, c31);
+        }
+    }
+    for (; qi < nq; ++qi) {
+        const float * p = P + qi*FA_Q8_TILE;
+        float * a = acc + qi*DV;
+        for (int64_t d = 0; d < DV; d += 8) {
+            float32x4_t c0 = vld1q_f32(a + d), c1 = vld1q_f32(a + d + 4);
+            for (int j = 0; j < n; ++j) {
+                c0 = vfmaq_n_f32(c0, vld1q_f32(V + j*DV + d),     p[j]);
+                c1 = vfmaq_n_f32(c1, vld1q_f32(V + j*DV + d + 4), p[j]);
+            }
+            vst1q_f32(a + d, c0); vst1q_f32(a + d + 4, c1);
+        }
+    }
+}
+
+// returns false (on all threads alike) when the case is not handled
+static bool ggml_compute_forward_flash_attn_ext_q8_gqa(
+        const ggml_compute_params * params,
+        ggml_tensor * dst) {
+    const ggml_tensor * q     = dst->src[0];
+    const ggml_tensor * k     = dst->src[1];
+    const ggml_tensor * v     = dst->src[2];
+    const ggml_tensor * mask  = dst->src[3];
+    const ggml_tensor * sinks = dst->src[4];
+
+    static const bool enabled = [] {
+        const char * env = getenv("GGML_CPU_FA_Q8_GQA");
+        return env == nullptr || atoi(env) != 0;
+    }();
+
+    if (!enabled || params->use_ref || q->type != GGML_TYPE_F32 || k->type != GGML_TYPE_Q8_0 || v->type != GGML_TYPE_Q8_0) {
+        return false;
+    }
+    if (mask && mask->type != GGML_TYPE_F16) {
+        return false;
+    }
+
+    GGML_TENSOR_LOCALS(int64_t, neq, q,   ne)
+    GGML_TENSOR_LOCALS(size_t,  nbq, q,   nb)
+    GGML_TENSOR_LOCALS(int64_t, nek, k,   ne)
+    GGML_TENSOR_LOCALS(size_t,  nbk, k,   nb)
+    GGML_TENSOR_LOCALS(int64_t, nev, v,   ne)
+    GGML_TENSOR_LOCALS(size_t,  nbv, v,   nb)
+    GGML_TENSOR_LOCALS(int64_t, ne,  dst, ne)
+    GGML_TENSOR_LOCALS(size_t,  nb,  dst, nb)
+
+    const int64_t DK = nek0;
+    const int64_t DV = nev0;
+    const int64_t N  = neq1;
+
+    if (DK % QK8_0 != 0 || DV % QK8_0 != 0 || neq3 != 1 || nek3 != 1 || nev3 != 1 || nek2 != nev2 || neq2 % nek2 != 0) {
+        return false;
+    }
+
+    const int64_t rk2 = neq2/nek2;
+    if (rk2 > FA_Q8_MAX_Q) {
+        return false;
+    }
+
+    const int ith = params->ith;
+    const int nth = params->nth;
+
+    // queries per item: all heads of a KV head times a tile of tokens
+    const int64_t tq      = std::max<int64_t>(1, std::min<int64_t>(N, FA_Q8_MAX_Q/rk2));
+    const int64_t n_ttile = (N + tq - 1)/tq;
+    const int64_t n_base  = nek2*n_ttile;
+
+    // split the KV range when there are too few items for the threads (decode)
+    int64_t nsplit = 1;
+    if (n_base < nth) {
+        nsplit = std::min<int64_t>((nth + n_base - 1)/n_base, std::max<int64_t>(1, nek1/128));
+    }
+    const int64_t n_items = n_base*nsplit;
+
+    const int64_t nq_max   = rk2*tq;
+    const size_t  q_row_sz = ggml_row_size(GGML_TYPE_Q8_0, DK);
+    const size_t  per_thr  = GGML_PAD(nq_max*q_row_sz, 64) +
+                             sizeof(float)*(nq_max*DV + 2*nq_max + nq_max*FA_Q8_TILE + FA_Q8_TILE*DV) + 64*3;
+    const size_t  part_sz  = nsplit > 1 ? sizeof(float)*n_items*nq_max*(2 + DV) : 0;
+
+    if (nth*GGML_PAD(per_thr, 64) + part_sz > params->wsize) {
+        return false;
+    }
+
+    float scale         = 1.0f;
+    float max_bias      = 0.0f;
+    float logit_softcap = 0.0f;
+
+    memcpy(&scale,         (float *) dst->op_params + 0, sizeof(float));
+    memcpy(&max_bias,      (float *) dst->op_params + 1, sizeof(float));
+    memcpy(&logit_softcap, (float *) dst->op_params + 2, sizeof(float));
+
+    if (logit_softcap != 0) {
+        scale /= logit_softcap;
+    }
+
+    const uint32_t n_head      = neq2;
+    const uint32_t n_head_log2 = 1u << (uint32_t) floor(log2(n_head));
+
+    const float m0 = powf(2.0f, -(max_bias       ) / n_head_log2);
+    const float m1 = powf(2.0f, -(max_bias / 2.0f) / n_head_log2);
+
+    auto head_slope = [&](int64_t h) -> float {
+        return (max_bias > 0.0f) ? h < n_head_log2 ? powf(m0, h + 1) : powf(m1, 2*(h - n_head_log2) + 1) : 1.0f;
+    };
+
+    char  * thr_base = (char *) params->wdata + ith*GGML_PAD(per_thr, 64);
+    char  * Qq       = thr_base;
+    float * acc      = (float *) (thr_base + GGML_PAD(nq_max*q_row_sz, 64));
+    float * Mv       = acc + nq_max*DV;
+    float * Sv       = Mv + nq_max;
+    float * P        = Sv + nq_max;
+    float * Vf       = P + nq_max*FA_Q8_TILE;
+    float * partials = (float *) ((char *) params->wdata + nth*GGML_PAD(per_thr, 64));
+
+    ggml_from_float_t const q_to_q8 = ggml_get_type_traits_cpu(GGML_TYPE_Q8_0)->from_float;
+
+    const int nbk_blocks = (int) (DK/QK8_0);
+    const int nbv_blocks = (int) (DV/QK8_0);
+
+    // one head per token is enough to find live positions unless the mask differs per head
+    const int live_step = (mask && mask->ne[2] > 1) ? 1 : (int) rk2;
+
+    const ggml_fp16_t * mp[FA_Q8_MAX_Q];
+    float slope[FA_Q8_MAX_Q];
+    int64_t pos[FA_Q8_TILE];
+
+    for (int64_t item = ith; item < n_items; item += nth) {
+        const int64_t split = item % nsplit;
+        const int64_t base  = item / nsplit;
+        const int64_t g     = base % nek2;
+        const int64_t t0    = (base / nek2)*tq;
+        const int64_t nt    = std::min<int64_t>(tq, N - t0);
+        const int     nq    = (int) (nt*rk2);
+
+        const int64_t c0 = nek1*split/nsplit;
+        const int64_t c1 = nek1*(split + 1)/nsplit;
+
+        // query qi = token tt, head g*rk2 + hh, with qi = tt*rk2 + hh
+        for (int qi = 0; qi < nq; ++qi) {
+            const int64_t tt = qi / rk2;
+            const int64_t h  = g*rk2 + qi % rk2;
+            const float * pq = (const float *) ((const char *) q->data + (t0 + tt)*nbq1 + h*nbq2);
+            q_to_q8(pq, Qq + qi*q_row_sz, DK);
+            mp[qi]    = mask ? (const ggml_fp16_t *) ((const char *) mask->data + (t0 + tt)*mask->nb[1] + (h % mask->ne[2])*mask->nb[2]) : nullptr;
+            slope[qi] = head_slope(h);
+            Mv[qi] = -INFINITY;
+            Sv[qi] = 0.0f;
+        }
+        memset(acc, 0, sizeof(float)*nq*DV);
+
+        int64_t ic = c0;
+        while (ic < c1) {
+            // collect up to FA_Q8_TILE positions that are visible to at least one query
+            int n = 0;
+            for (; ic < c1 && n < FA_Q8_TILE; ++ic) {
+                bool live = !mask;
+                for (int qi = 0; qi < nq && !live; qi += live_step) {
+                    live = GGML_CPU_FP16_TO_FP32(mp[qi][ic]) != -INFINITY;
+                }
+                if (live) {
+                    pos[n++] = ic;
+                }
+            }
+            if (n == 0) {
+                break;
+            }
+
+            // scores
+            for (int j = 0; j < n; ++j) {
+                const block_q8_0 * kr = (const block_q8_0 *) ((const char *) k->data + pos[j]*nbk1 + g*nbk2);
+                for (int qi = 0; qi < nq; ++qi) {
+                    float s = fa_q8_dot(kr, (const block_q8_0 *) (Qq + qi*q_row_sz), nbk_blocks)*scale;
+                    if (logit_softcap != 0.0f) {
+                        s = logit_softcap*tanhf(s);
+                    }
+                    if (mp[qi]) {
+                        s += slope[qi]*GGML_CPU_FP16_TO_FP32(mp[qi][pos[j]]);
+                    }
+                    P[qi*FA_Q8_TILE + j] = s;
+                }
+            }
+
+            // online softmax per query
+            for (int qi = 0; qi < nq; ++qi) {
+                float * p = P + qi*FA_Q8_TILE;
+                float mt = -INFINITY;
+                for (int j = 0; j < n; ++j) {
+                    mt = std::max(mt, p[j]);
+                }
+                if (mt == -INFINITY) {
+                    memset(p, 0, sizeof(float)*n);
+                    continue;
+                }
+                if (mt > Mv[qi]) {
+                    const float ms = expf(Mv[qi] - mt);
+                    if (Mv[qi] != -INFINITY) {
+                        ggml_vec_scale_f32(DV, acc + qi*DV, ms);
+                    }
+                    Sv[qi] *= ms;
+                    Mv[qi]  = mt;
+                }
+                Sv[qi] += (float) ggml_vec_soft_max_f32(n, p, p, Mv[qi]);
+            }
+
+            // V tile once for all queries
+            for (int j = 0; j < n; ++j) {
+                fa_q8_dequant_row((const block_q8_0 *) ((const char *) v->data + pos[j]*nbv1 + g*nbv2), Vf + j*DV, nbv_blocks);
+            }
+            fa_q8_pv(acc, P, Vf, nq, n, DV);
+        }
+
+        if (nsplit > 1) {
+            for (int qi = 0; qi < nq; ++qi) {
+                float * part = partials + (item*nq_max + qi)*(2 + DV);
+                part[0] = Mv[qi];
+                part[1] = Sv[qi];
+                memcpy(part + 2, acc + qi*DV, sizeof(float)*DV);
+            }
+            continue;
+        }
+
+        for (int qi = 0; qi < nq; ++qi) {
+            const int64_t tt = qi / rk2;
+            const int64_t h  = g*rk2 + qi % rk2;
+            float * a = acc + qi*DV;
+            float M = Mv[qi];
+            float S = Sv[qi];
+            if (sinks) {
+                const float s = ((const float *) sinks->data)[h];
+                float ms = 1.0f;
+                float vs = 1.0f;
+                if (s > M) {
+                    ms = expf(M - s);
+                    M  = s;
+                    ggml_vec_scale_f32(DV, a, ms);
+                } else {
+                    vs = expf(s - M);
+                }
+                S = S*ms + vs;
+            }
+            ggml_vec_scale_f32(DV, a, S == 0.0f ? 0.0f : 1.0f/S);
+            memcpy((char *) dst->data + (h + (t0 + tt)*ne1)*nb1, a, nb1);
+        }
+    }
+
+    if (nsplit == 1) {
+        return true;
+    }
+
+    ggml_barrier(params->threadpool);
+
+    // reduce the KV splits; each query (head, token) is reduced by one thread
+    float * a = acc;
+    const int64_t n_query = neq2*N;
+    for (int64_t iqr = ith; iqr < n_query; iqr += nth) {
+        const int64_t h  = iqr % neq2;
+        const int64_t t  = iqr / neq2;
+        const int64_t g  = h / rk2;
+        const int64_t qi = (t % tq)*rk2 + h % rk2;
+        const int64_t base = (t / tq)*nek2 + g;
+
+        float M = -INFINITY;
+        float S = 0.0f;
+        memset(a, 0, sizeof(float)*DV);
+        for (int64_t split = 0; split < nsplit; ++split) {
+            const float * part = partials + ((base*nsplit + split)*nq_max + qi)*(2 + DV);
+            if (part[1] == 0.0f) {
+                continue;
+            }
+            const float Mn = std::max(M, part[0]);
+            const float so = M == -INFINITY ? 0.0f : expf(M - Mn);
+            const float sn = expf(part[0] - Mn);
+            for (int64_t d = 0; d < DV; ++d) {
+                a[d] = a[d]*so + part[2 + d]*sn;
+            }
+            S = S*so + part[1]*sn;
+            M = Mn;
+        }
+        if (sinks) {
+            const float s = ((const float *) sinks->data)[h];
+            float ms = 1.0f;
+            float vs = 1.0f;
+            if (s > M) {
+                ms = M == -INFINITY ? 0.0f : expf(M - s);
+                M  = s;
+                ggml_vec_scale_f32(DV, a, ms);
+            } else {
+                vs = expf(s - M);
+            }
+            S = S*ms + vs;
+        }
+        ggml_vec_scale_f32(DV, a, S == 0.0f ? 0.0f : 1.0f/S);
+        memcpy((char *) dst->data + (h + t*ne1)*nb1, a, nb1);
+    }
+
+    return true;
+}
+#endif
+
 static void ggml_compute_forward_flash_attn_ext_f16(
         const ggml_compute_params * params,
         ggml_tensor * dst) {
@@ -9614,6 +9989,12 @@ static void ggml_compute_forward_flash_attn_ext_f16(
 
     // When use_ref is set, force the vec-only reference implementation (no tiling, no KV-chunking)
     const bool use_ref = params->use_ref;
+
+#if defined(__ARM_NEON) && defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
+    if (ggml_compute_forward_flash_attn_ext_q8_gqa(params, dst)) {
+        return;
+    }
+#endif
 
     const bool kv_is_f32_or_f16 = (k->type == GGML_TYPE_F32 || k->type == GGML_TYPE_F16);
     const bool use_split_kv_path = !use_ref && (neq1 == 1 && neq3 == 1) && kv_is_f32_or_f16 && (k->type == v->type) && q->type == GGML_TYPE_F32 && nek1 >= 512;
