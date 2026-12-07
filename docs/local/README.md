@@ -6,13 +6,15 @@ Host-specific experiments and retained operating notes are under `docs/local/`. 
 
 **Sigma status,24 October2026:** ThinkingCap Gemma4 replaced Flint at `http://192.168.1.70:11434/`:64k physical context,8P-SMT CPU workers,unlimited output/reasoning,HTML/API smoke passed. Other removed services remain stopped; boot startup is disabled. See the [five-model comparison](intel-i5-1340p/thinkingcap-gemma4-20261024.md).
 
-**CIX P1 status, 5 December 2026:** Qwen4-35B-A3B UD-Q4_K_M with Q8_0 MTP serves the Web UI on port 9931, CPU-only on the eight A720 cores, at a 12.141 tok/s live decode median, from the enabled user unit `llama-qwen4-cix-p1.service`. See the [service runbook](cix-p1/qwen4-service-runbook.md) and the [CIX P1 report](cix-p1/qwen4-35b-a3b-20261205.md).
+**CIX P1 status, 7 December 2026:** Qwen4-35B-A3B UD-IQ4_XS with Q8_0 MTP serves the Web UI on port 9931, CPU-only on the eight A720 cores, at a 12.933 tok/s fixed-request median and 43.79 tok/s prompt processing, from the enabled user unit `llama-qwen4-cix-p1.service` (runtime `08345f0`). See the [service runbook](cix-p1/qwen4-service-runbook.md) and the [CPU kernel report](cix-p1/qwen4-cpu-kernels-20261207.md).
 
 ## Web UI build default
 
 Server builds default to `LLAMA_BUILD_UI=ON`, with `LLAMA_USE_PREBUILT_UI=ON` as a verified-download fallback. The agent configure wrapper explicitly sets both options to override old disabled cache values. A requested UI build fails if no assets can be supplied. Builds with `LLAMA_BUILD_SERVER=OFF` do not provision UI assets. This policy does not replace the active ThinkingCap runtime.
 
 ## Start here
+
+* [Qwen4 CPU kernels on CIX P1](cix-p1/qwen4-cpu-kernels-20261207.md): Q8_0 GQA flash attention, Q5_K/IQ4_XS I8MM, AArch64 tiled K-quant matmul and an Armv9.2/A720 build; prompt processing 28.50 to 54.01 tok/s, MTP decode 11.83 to 12.93 tok/s. Deployed.
 
 * [Qwen4-35B-A3B on CIX P1](cix-p1/qwen4-35b-a3b-20261205.md): fused Qwen4 GGUF loading, 128-bit SVE repack dispatch and AArch64 BF16 dot; live decode 9.232 to 12.141 tok/s. PanVK Vulkan rejected.
 

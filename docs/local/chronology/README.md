@@ -48,6 +48,7 @@ The dated campaigns below are the quickest way to see what superseded what. Unda
 * 2026-12-05 -- [Qwen4-35B-A3B on CIX P1](../cix-p1/qwen4-35b-a3b-20261205.md): fused Qwen4 GGUF loading, 128-bit SVE repack dispatch and AArch64 BF16 dot; live MTP decode 9.232 to 12.141 tok/s; PanVK Vulkan rejected.
 * 2026-12-06 -- [CIX P1 hybrid placement and Qwen4 hot-expert cache](../cix-p1/qwen4-hybrid-20261206.md): PanVK MTP and SLRU controls work but remain slower; static cache residency was neutral; UD-IQ4_XS was enabled at an 11.829 tok/s production median.
 * 2026-12-06 -- [Pi registration for the CIX P1 Qwen4 service](../cix-p1/qwen4-service-runbook.md#register-pi): `local-qwen4` provider with thinking and tool calls checked; the hosted default model is unchanged.
+* 2026-12-07 -- [Qwen4 CPU kernels and build settings on CIX P1](../cix-p1/qwen4-cpu-kernels-20261207.md): Q8_0 GQA flash attention, Q5_K/IQ4_XS I8MM, AArch64 tiled K-quant matmul, Armv9.2/A720 build and ubatch 1024; prompt processing 28.50 to 54.01 tok/s; runtime `08345f0` deployed at a 12.933 tok/s fixed-request median.
 
 ## Retained operational docs
 
