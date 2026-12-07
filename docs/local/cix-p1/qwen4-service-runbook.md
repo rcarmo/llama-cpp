@@ -1,6 +1,6 @@
 # Qwen4 service runbook (CIX P1)
 
-Permanent user service for Qwen4-35B-A3B UD-IQ4_XS with Q8_0 MTP on the CIX P1. The IQ4_XS model was enabled on 6 December 2026 after the [hybrid placement campaign](qwen4-hybrid-20261206.md). The 5 December UD-Q4_K_M profile remains the fallback.
+Permanent user service for Qwen4-35B-A3B UD-IQ4_XS with Q8_0 MTP on the CIX P1. The IQ4_XS model was enabled on 6 December 2026 after the [hybrid placement campaign](qwen4-hybrid-20261206.md). The `08345f0` runtime with the AArch64 kernel and build changes was deployed on 7 December 2026 after the [CPU kernel campaign](qwen4-cpu-kernels-20261207.md). The 5 December UD-Q4_K_M profile remains the fallback model and `37f8eda` the fallback runtime.
 
 | Item | Value |
 |---|---|
@@ -10,9 +10,9 @@ Permanent user service for Qwen4-35B-A3B UD-IQ4_XS with Q8_0 MTP on the CIX P1. 
 | Boot start | `WantedBy=default.target`, unit enabled, `loginctl` linger enabled for `me` |
 | Endpoint | `http://192.168.1.209:9931/` (Web UI), `/v1/...` OpenAI API, `/health` |
 | Model alias | `qwen4-35b-a3b-iq4-xs` (`qwen4-35b-a3b-q4-k-m` remains a compatibility alias) |
-| Runtime | `~/.local/lib/llama-qwen4/current` -> `37f8eda` |
+| Runtime | `~/.local/lib/llama-qwen4/current` -> `08345f0` (rollback: `37f8eda`) |
 | Models | `~/models/Qwen4-35B-A3B-IQ4_XS/`, draft in `~/models/Qwen4-35B-A3B/` ([manifest](../../../benchmarks/cix-p1/qwen4-35b-a3b-hybrid-20261206/models.json)) |
-| Qualification | [service-qualification.json](../../../benchmarks/cix-p1/qwen4-35b-a3b-hybrid-20261206/service-qualification.json) |
+| Qualification | [service-qualification.json](../../../benchmarks/cix-p1/qwen4-cpu-kernels-20261207/service-qualification.json) (7 December), [previous](../../../benchmarks/cix-p1/qwen4-35b-a3b-hybrid-20261206/service-qualification.json) |
 | Pi provider | `local-qwen4/qwen4-35b-a3b-iq4-xs` in `~/.pi/agent/models.json` ([Register Pi](#register-pi)) |
 
 The service listens on all interfaces with no API key, and CORS allows all origins. The owner accepted LAN exposure. Do not forward this port outside the LAN.
@@ -41,9 +41,9 @@ ExecStart=%h/.local/lib/llama-qwen4/current/bin/llama-server \
     --spec-draft-model %h/models/Qwen4-35B-A3B/mtp-Qwen4-35B-A3B-Q8_0.gguf \
     --spec-type draft-mtp --spec-draft-n-min 1 --spec-draft-n-max 1 \
     --host 0.0.0.0 --port 9931 --webui \
-    --ctx-size 32768 --parallel 1 \
+    --ctx-size 131072 --parallel 1 \
     --threads 8 --threads-batch 8 --threads-draft 8 --threads-batch-draft 8 --poll 0 \
-    --batch-size 2048 --ubatch-size 512 --cache-prompt \
+    --batch-size 2048 --ubatch-size 1024 --cache-prompt \
     --cache-type-k q8_0 --cache-type-v q8_0 \
     --device none --spec-draft-device none --n-gpu-layers 0 --n-gpu-layers-draft 0 \
     --alias qwen4-35b-a3b-iq4-xs,qwen4-35b-a3b-q4-k-m
@@ -94,18 +94,18 @@ WantedBy=default.target
 
 | Option | Reason |
 |---|---|
-| `--ctx-size 32768 --parallel 1` | One interactive slot with 32K context. |
+| `--ctx-size 131072 --parallel 1` | One interactive slot with 128K context. Q8_0 K/V for the 10 attention layers is about 1.3 GiB at this size; Qwen4 QSA attends to at most 2048 cells, so speed does not depend on the reserved size. Pi still declares 32768 tokens. |
 | `--threads 8 --threads-batch 8` | Target model decode and prompt workers, one per A720 core. |
 | `--threads-draft 8 --threads-batch-draft 8` | Same worker count for the MTP context. |
-| `--poll 0` | Workers sleep instead of spin-polling between graph nodes. Throughput was within noise of the default `--poll 50` (9.942 against 9.902 tok/s target-only). |
+| `--poll 0` | Has no effect with the OpenMP build: OpenMP manages its own waits (9.942 against 9.902 tok/s target-only with `--poll 50`). Do not use `--poll 0` with a `GGML_OPENMP=OFF` build; see the [kernel report](qwen4-cpu-kernels-20261207.md#threading). |
 
 ### Batching, cache and devices
 
 | Option | Reason |
 |---|---|
-| `--batch-size 2048 --ubatch-size 512` | K3-proven geometry; faster cached-prefix prompt processing. |
+| `--batch-size 2048 --ubatch-size 1024` | pp2048 52.72 tok/s against 51.66 with ubatch 512 and 52.84 with 2048 (tiled matmul windows hold up to 256 rows per expert). |
 | `--cache-prompt` | Reuse the common prefix between turns. |
-| `--cache-type-k q8_0 --cache-type-v q8_0` | Within 0.3% of F16 K/V speed with half the cache memory. |
+| `--cache-type-k q8_0 --cache-type-v q8_0` | Half the F16 cache memory; with the Q8_0 GQA attention path, prefill is faster than with F16 (26.58 against 23.07 tok/s before the tiled change). |
 | `--device none --spec-draft-device none` | Keeps every operation on the CPU. The Vulkan library is present, but PanVK loses the device on this model. |
 | `--n-gpu-layers 0 --n-gpu-layers-draft 0` | No GPU layers for the target or draft model. |
 
@@ -127,12 +127,11 @@ WantedBy=default.target
 ## Install or reinstall
 
 ```sh
-# 1. Build (see the benchmark README for packages and the Node 26 UI requirement)
-make agent-configure BUILD_VARIANT=cix-p1-vulkan CMAKE_ARGS='-DGGML_NATIVE=ON -DGGML_VULKAN=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_UI=ON -DLLAMA_USE_PREBUILT_UI=OFF -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache'
-make agent-build BUILD_VARIANT=cix-p1-vulkan JOBS=12
+# 1. Build: Armv9.2/Cortex-A720 flags, OpenMP, CPU only, Web UI from source (Node >= 22 on PATH)
+benchmarks/cix-p1/qwen4-cpu-kernels-20261207/reproduce/build.sh
 
 # 2. Pin a runtime named after the commit
-b=tmp/llama-cpp/build/llama-cpp-3371869768/cix-p1-vulkan/bin
+b=tmp/llama-cpp/build/llama-cpp-3371869768/cix-p1-a720/bin
 rt=~/.local/lib/llama-qwen4/$(git rev-parse --short=7 HEAD)
 mkdir -p "$rt/bin"
 cp -a "$b"/llama-server "$b"/llama-bench "$b"/libggml*.so* "$b"/libllama.so* "$b"/libllama-common.so* "$b"/libmtmd.so* "$b"/libllama-server-impl.so "$b"/libllama-bench-impl.so "$rt/bin/"
@@ -147,7 +146,7 @@ systemctl --user enable --now llama-qwen4-cix-p1.service
 sudo loginctl enable-linger me   # already enabled on this host
 ```
 
-A new runtime is not live until the service restarts. Never point `current` at the agent build tree: later agent builds would change the live binary.
+The [kernel report](qwen4-cpu-kernels-20261207.md#build-settings) documents each build setting. A new runtime is not live until the service restarts. Never point `current` at the agent build tree: later agent builds would change the live binary.
 
 ## Register Pi
 
@@ -244,14 +243,16 @@ After any change, check all of the following:
 
 1. `/health` returns `{"status":"ok"}`.
 2. `grep Cpus_allowed_list /proc/$(systemctl --user show -p MainPID --value llama-qwen4-cix-p1.service)/status` shows `0-1,6-11`.
-3. The fixed 96-token request from the [hybrid benchmark](../../../benchmarks/cix-p1/qwen4-35b-a3b-hybrid-20261206/README.md) returns about 11.8 tok/s with 40/54 accepted drafts.
+3. The fixed 96-token request from the [hybrid benchmark](../../../benchmarks/cix-p1/qwen4-35b-a3b-hybrid-20261206/README.md) returns about 12.9 tok/s with 40/54 accepted drafts.
 4. `The capital of France is` continues with ` Paris.`.
 5. `curl --compressed http://192.168.1.209:9931/` returns HTTP 200; the embedded UI is gzip-only in this runtime.
+
+Runtime `08345f0` qualification on 7 December 2026: 12.894, 12.934 and 12.933 tok/s (median 12.933); 40/54 drafts on each run; a 2471-token prompt processed at 43.79 tok/s. The `Paris` smoke, both aliases, the Web UI and the worker affinity passed.
 
 IQ4_XS qualification on 6 December 2026: 11.790, 11.837 and 11.829 tok/s (median 11.829); 40/54 drafts on each run. The `Paris` smoke passed, the canonical and compatibility API aliases were present, Pi returned `iq4 production ok`, and the embedded Web UI returned HTTP 200 when gzip was accepted. The 5 December UD-Q4_K_M unit remains the rollback model.
 
 ## Roll back
 
-This deployment changed the model, not the runtime binary. To roll back the model, restore the saved installed-unit backup or replace the IQ4_XS `--model` path and canonical alias with the UD-Q4_K_M values, then reload and restart the service. Keep at least one known-good runtime under `~/.local/lib/llama-qwen4/`. To stop serving, run `systemctl --user disable --now llama-qwen4-cix-p1.service`.
+To roll back the 7 December runtime, run `ln -sfn 37f8eda ~/.local/lib/llama-qwen4/current`, restore `--ubatch-size 512` from the `llama-qwen4-cix-p1.service.bak-37f8eda-ub512-*` backup, then reload and restart the service. To roll back the model, restore the saved installed-unit backup or replace the IQ4_XS `--model` path and canonical alias with the UD-Q4_K_M values, then reload and restart the service. Keep at least one known-good runtime under `~/.local/lib/llama-qwen4/`. To stop serving, run `systemctl --user disable --now llama-qwen4-cix-p1.service`.
 
 The background launcher [run-qwen4-server.sh](../../../benchmarks/cix-p1/qwen4-35b-a3b-20261205/run-qwen4-server.sh) is retained as campaign evidence. Do not run it while the service owns port 9931.
