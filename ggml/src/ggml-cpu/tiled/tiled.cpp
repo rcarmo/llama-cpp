@@ -594,7 +594,7 @@ static bool ggml_tiled_matmul_forced(void) {
 // hard constraints shared by the MUL_MAT and MUL_MAT_ID entries; the src0 type gate is the
 // entries' type switch
 
-#if !defined(__AVX512VNNI__) && !defined(__AVX2__) && !defined(__AVX__)
+#if !defined(__AVX512VNNI__) && !defined(__AVX2__) && !defined(__AVX__) && !(defined(__aarch64__) && defined(__ARM_FEATURE_MATMUL_INT8))
 static bool ggml_tiled_supported(const struct ggml_tensor * src0,
                                  const struct ggml_tensor * src1) {
     UNUSED(src0);

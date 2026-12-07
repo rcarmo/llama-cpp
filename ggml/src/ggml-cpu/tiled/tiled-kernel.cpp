@@ -10,6 +10,11 @@
 #include <immintrin.h>
 #endif
 
+#if defined(__aarch64__) && defined(__ARM_FEATURE_MATMUL_INT8) && !defined(__AVX__)
+#define TILED_ARM_I8MM 1
+#include <arm_neon.h>
+#endif
+
 
 // Reference implementation, slower than existing vec_dot approach
 template <int SUBBLK, bool HAS_MIN, int BIAS, int NK>
@@ -496,6 +501,143 @@ static void tiled_run_microtile_avx(const tiled_tile_src0 & src0, const tiled_ti
 
 #endif // __AVX__ && !__AVX2__
 
+
+#if defined(TILED_ARM_I8MM)
+// AArch64 I8MM microtile. The repacks interleave each row pair of src0 and src1 at 8-byte
+// granularity (k-group g: 8 bytes of row 2p, then 8 bytes of row 2p+1), so one 16-byte load is a
+// USMMLA operand. The inner loop accumulates sum_s scale*raw in int32; the BIAS and min terms
+// do not depend on the codes and are added per microtile from the src1 bsums.
+template <int SUBBLK, bool HAS_MIN, int BIAS, int NK>
+static void tiled_run_microtile_i8mm(const tiled_tile_src0 & src0, const tiled_tile_src1 & src1,
+                                     int i0, int j0, int num_k, int slab, float * buf, int buf_stride) {
+    constexpr int NB = TILED_TILE_K / SUBBLK;
+    constexpr int NS = SUBBLK / 16;
+
+    const int nkr  = (NK > 0) ? NK : num_k;
+    const int seff = (NK > 0) ? 0 : slab;
+    const int qk_stride = nkr * TILED_TILE_K;
+    const int qk_off = seff * TILED_TILE_K;
+    const int nb_stride = NB * nkr;
+    const int nb_off = seff * NB;
+    const int bs_stride = (nkr == 1) ? TILED_TILE_ROWS : TILED_MICRO;
+    const int bs_off = seff * TILED_MICRO;
+
+    alignas(16) int32_t S[TILED_MICRO][TILED_MICRO];
+
+    for (int ib = 0; ib < TILED_MICRO; ib += 4) {
+        const uint8_t * a_base0 = src0.q + (i0 + ib + 0) * qk_stride + 2 * qk_off;
+        const uint8_t * a_base1 = src0.q + (i0 + ib + 2) * qk_stride + 2 * qk_off;
+        const int32_t * sc = src0.scales + (i0 + ib) * nb_stride + nb_off;
+
+        for (int jb = 0; jb < TILED_MICRO; jb += 8) {
+            const int8_t * b_base = src1.q + (j0 + jb) * qk_stride + 2 * qk_off;
+
+            int32x4_t acc[2][4];
+            for (int p = 0; p < 2; p++) {
+                for (int q = 0; q < 4; q++) {
+                    acc[p][q] = vdupq_n_s32(0);
+                }
+            }
+
+            for (int sb = 0; sb < NB; sb++) {
+                int32x4_t r[2][4];
+                for (int p = 0; p < 2; p++) {
+                    for (int q = 0; q < 4; q++) {
+                        r[p][q] = vdupq_n_s32(0);
+                    }
+                }
+                for (int d = 0; d < SUBBLK / 8; d++) {
+                    const int off = 2 * (sb * SUBBLK + 8 * d);
+                    const uint8x16_t a0 = vld1q_u8(a_base0 + off);
+                    const uint8x16_t a1 = vld1q_u8(a_base1 + off);
+                    for (int q = 0; q < 4; q++) {
+                        const int8x16_t b = vld1q_s8(b_base + 2 * q * qk_stride + off);
+                        r[0][q] = vusmmlaq_s32(r[0][q], a0, b);
+                        r[1][q] = vusmmlaq_s32(r[1][q], a1, b);
+                    }
+                }
+                // lanes are [r0c0, r0c1, r1c0, r1c1]: one scale per row
+                const int32x4_t s0 = vcombine_s32(vdup_n_s32(sc[0 * nb_stride + sb]), vdup_n_s32(sc[1 * nb_stride + sb]));
+                const int32x4_t s1 = vcombine_s32(vdup_n_s32(sc[2 * nb_stride + sb]), vdup_n_s32(sc[3 * nb_stride + sb]));
+                for (int q = 0; q < 4; q++) {
+                    acc[0][q] = vmlaq_s32(acc[0][q], r[0][q], s0);
+                    acc[1][q] = vmlaq_s32(acc[1][q], r[1][q], s1);
+                }
+            }
+
+            for (int p = 0; p < 2; p++) {
+                for (int q = 0; q < 4; q++) {
+                    const int i = ib + 2 * p;
+                    const int j = jb + 2 * q;
+                    vst1_s32(&S[i + 0][j], vget_low_s32 (acc[p][q]));
+                    vst1_s32(&S[i + 1][j], vget_high_s32(acc[p][q]));
+                }
+            }
+        }
+    }
+
+    // per-subblock code sums of the 16 src1 rows
+    alignas(16) int32_t BS[NB][TILED_MICRO];
+    if constexpr (BIAS != 0 || HAS_MIN) {
+        for (int sb = 0; sb < NB; sb++) {
+            for (int jv = 0; jv < TILED_MICRO; jv += 4) {
+                int32x4_t v = vdupq_n_s32(0);
+                for (int u = 0; u < NS; u++) {
+                    v = vaddq_s32(v, vld1q_s32(&src1.bsums[(bs_off + sb * NS + u) * bs_stride + j0 + jv]));
+                }
+                vst1q_s32(&BS[sb][jv], v);
+            }
+        }
+    }
+
+    const float * d1 = &src1.d[seff * TILED_MICRO + j0];
+    for (int i = 0; i < TILED_MICRO; i++) {
+        const int ar = i0 + i;
+        const int d_off = seff * TILED_MICRO + ar;
+        const float d0 = src0.d[d_off];
+        const int32_t * sc = &src0.scales[ar * nb_stride + nb_off];
+        for (int jv = 0; jv < TILED_MICRO; jv += 4) {
+            int32x4_t v = vld1q_s32(&S[i][jv]);
+            if constexpr (BIAS != 0) {
+                int32x4_t t = vdupq_n_s32(0);
+                for (int sb = 0; sb < NB; sb++) {
+                    t = vmlaq_n_s32(t, vld1q_s32(&BS[sb][jv]), sc[sb]);
+                }
+                v = vmlsq_n_s32(v, t, BIAS);
+            }
+            float32x4_t f = vmulq_n_f32(vcvtq_f32_s32(v), d0);
+            if constexpr (HAS_MIN) {
+                const int32_t * mn = &src0.mins[ar * nb_stride + nb_off];
+                int32x4_t m = vdupq_n_s32(0);
+                for (int sb = 0; sb < NB; sb++) {
+                    m = vmlaq_n_s32(m, vld1q_s32(&BS[sb][jv]), mn[sb]);
+                }
+                f = vmlsq_n_f32(f, vcvtq_f32_s32(m), src0.dmin[d_off]);
+            }
+            float * o = &buf[ar * buf_stride + j0 + jv];
+            vst1q_f32(o, vmlaq_f32(vld1q_f32(o), f, vld1q_f32(d1 + jv)));
+        }
+    }
+}
+
+// interleave rows r and r+1 of a row_stride-wide panel at 8-byte granularity, in place
+static void tiled_interleave_pairs(uint8_t * base, int n_rows, int row_stride) {
+    alignas(16) uint8_t tmp[2 * TILED_TILE_ROWS * TILED_TILE_K / TILED_MICRO];
+    GGML_ASSERT(2 * row_stride <= (int) sizeof(tmp));
+    for (int r = 0; r + 1 < n_rows; r += 2) {
+        uint8_t * r0 = base + (r + 0) * row_stride;
+        uint8_t * r1 = base + (r + 1) * row_stride;
+        for (int k = 0; k < row_stride; k += 16) {
+            const uint64x2_t a = vreinterpretq_u64_u8(vld1q_u8(r0 + k));
+            const uint64x2_t b = vreinterpretq_u64_u8(vld1q_u8(r1 + k));
+            vst1q_u8(tmp + 2 * k,      vreinterpretq_u8_u64(vzip1q_u64(a, b)));
+            vst1q_u8(tmp + 2 * k + 16, vreinterpretq_u8_u64(vzip2q_u64(a, b)));
+        }
+        memcpy(r0, tmp, 2 * row_stride);
+    }
+}
+#endif
+
 // main microtile entry point. num_k = K-blocks per row (the narrow path reads num_k slabs at row
 // stride num_k*256 so each weight row is one long stream); slab = this call's slab. num_k=1,
 // slab=0 is the standard single-slab path.
@@ -523,6 +665,12 @@ void tiled_run_microtile(const tiled_tile_src0 & src0, const tiled_tile_src1 & s
         tiled_run_microtile_avx<SUBBLK, HAS_MIN, BIAS, 1>(src0, src1, i0, j0, num_k, slab, buf, buf_stride);
     } else {
         tiled_run_microtile_avx<SUBBLK, HAS_MIN, BIAS, 0>(src0, src1, i0, j0, num_k, slab, buf, buf_stride);
+    }
+#elif defined(TILED_ARM_I8MM)
+    if (standard) {
+        tiled_run_microtile_i8mm<SUBBLK, HAS_MIN, BIAS, 1>(src0, src1, i0, j0, num_k, slab, buf, buf_stride);
+    } else {
+        tiled_run_microtile_i8mm<SUBBLK, HAS_MIN, BIAS, 0>(src0, src1, i0, j0, num_k, slab, buf, buf_stride);
     }
 #else
     if (standard) {
@@ -654,6 +802,13 @@ void tiled_repack_src1(tiled_tile_src1 * src1, int row0, int num_k, bool bias) {
         }
     }
 }
+#elif defined(TILED_ARM_I8MM)
+// interleave the 16-row band in pairs for the USMMLA operands; the activation stays signed
+void tiled_repack_src1(tiled_tile_src1 * src1, int row0, int num_k, bool bias) {
+    GGML_UNUSED(bias);
+    const int row_stride = num_k * TILED_TILE_K;
+    tiled_interleave_pairs((uint8_t *) src1->q + row0 * row_stride, TILED_MICRO, row_stride);
+}
 #else
 void tiled_repack_src1(tiled_tile_src1 * src1, int row0, int num_k, bool bias) {
     GGML_UNUSED(src1); GGML_UNUSED(row0); GGML_UNUSED(num_k); GGML_UNUSED(bias);
@@ -703,6 +858,11 @@ void tiled_repack_src0(tiled_tile_src0 * tile, int n_rows, int num_k, int BIAS, 
             tile->mins[r * nb_stride + slab * NB] = corr_val;
         }
     }
+#elif defined(TILED_ARM_I8MM)
+    // whole 16-row microtiles are read, so pair up to the next multiple of 16 rows
+    GGML_UNUSED(BIAS); GGML_UNUSED(corr);
+    const int n_pad = (n_rows + TILED_MICRO - 1) / TILED_MICRO * TILED_MICRO;
+    tiled_interleave_pairs(tile->q, n_pad, num_k * TILED_TILE_K);
 #else
     GGML_UNUSED(tile); GGML_UNUSED(n_rows); GGML_UNUSED(num_k); GGML_UNUSED(BIAS); GGML_UNUSED(corr);
 #endif
