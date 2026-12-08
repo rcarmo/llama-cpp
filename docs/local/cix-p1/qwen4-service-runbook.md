@@ -10,7 +10,7 @@ Permanent user service for Qwen4-35B-A3B UD-IQ4_XS with Q8_0 MTP on the CIX P1. 
 | Boot start | `WantedBy=default.target`, unit enabled, `loginctl` linger enabled for `me` |
 | Endpoint | `http://192.168.1.209:9931/` (Web UI), `/v1/...` OpenAI API, `/health` |
 | Model alias | `qwen4-35b-a3b-iq4-xs` (`qwen4-35b-a3b-q4-k-m` remains a compatibility alias) |
-| Runtime | `~/.local/lib/llama-qwen4/current` -> `08345f0` (rollback: `37f8eda`) |
+| Runtime | `~/.local/lib/llama-qwen4/current` -> `5fd1bc2` (rollback: `08345f0`, then `37f8eda`) |
 | Models | `~/models/Qwen4-35B-A3B-IQ4_XS/`, draft in `~/models/Qwen4-35B-A3B/` ([manifest](../../../benchmarks/cix-p1/qwen4-35b-a3b-hybrid-20261206/models.json)) |
 | Qualification | [service-qualification.json](../../../benchmarks/cix-p1/qwen4-cpu-kernels-20261207/service-qualification.json) (7 December), [previous](../../../benchmarks/cix-p1/qwen4-35b-a3b-hybrid-20261206/service-qualification.json) |
 | Pi provider | `local-qwen4/qwen4-35b-a3b-iq4-xs` in `~/.pi/agent/models.json` ([Register Pi](#register-pi)) |
@@ -94,7 +94,7 @@ WantedBy=default.target
 
 | Option | Reason |
 |---|---|
-| `--ctx-size 524288 --parallel 4` | Four concurrent conversations, each slot 131072 tokens (the pool is split evenly). Q8_0 K/V for the 10 attention layers is about 1.3 GiB per 128K tokens, so roughly 5.2 GiB total for all four slots, well inside `MemoryMax=52G`. Qwen4 QSA attends to at most 2048 cells, so speed does not depend on the reserved size. Pi declares 131072 tokens, matching the per-slot size. |
+| `--ctx-size 524288 --parallel 4` | Four concurrent conversations, each slot 131072 tokens (the pool is split evenly). Q8_0 K/V for the 10 attention layers is about 1.3 GiB per 128K tokens, so roughly 5.2 GiB total for all four slots, well inside `MemoryMax=52G`. Qwen4 QSA attends to at most 2048 cells, so attention cost does not grow with the reserved size; measured against one 128K slot, four slots cost 2.6% single-stream decode and 6.4 GiB RSS. Pi declares 131072 tokens, matching the per-slot size. |
 | `--threads 8 --threads-batch 8` | Target model decode and prompt workers, one per A720 core. |
 | `--threads-draft 8 --threads-batch-draft 8` | Same worker count for the MTP context. |
 | `--poll 0` | Has no effect with the OpenMP build: OpenMP manages its own waits (9.942 against 9.902 tok/s target-only with `--poll 50`). Do not use `--poll 0` with a `GGML_OPENMP=OFF` build; see the [kernel report](qwen4-cpu-kernels-20261207.md#threading). |
@@ -118,6 +118,16 @@ WantedBy=default.target
 | `MemoryMax=52G` | Above the IQ4_XS model mapping (about 30 GB once fully faulted), K/V and compute buffers, below the 62 GiB RAM. Model pages are charged to the cgroup that first reads them. |
 | `MemorySwapMax=0` | Keeps the K/V cache out of zram. |
 | `NoNewPrivileges`, `PrivateTmp` | Basic hardening; both work in this user manager. |
+
+## Alternative drafter: DFlash2
+
+RadixArk's Qwen4 DFlash2 drafter is installed in `~/models/Qwen4-35B-A3B-Dflash2/` (Q8_0 and BF16 GGUF) and works with runtime `5fd1bc2` or later. It decodes at 12.83-13.04 tok/s against 12.99-14.15 tok/s for MTP in the same trial, so it is not enabled. To switch, replace `--spec-draft-model`, `--spec-type`, `--spec-draft-n-min` and `--spec-draft-n-max` in the unit with:
+
+```sh
+--spec-type draft-dflash --spec-draft-model %h/models/Qwen4-35B-A3B-Dflash2/Qwen4-35B-A3B-Dflash2-q8_0.gguf --spec-draft-n-max 1
+```
+
+Longer DFlash drafts are slower on this CPU. See the [DFlash2 report](qwen4-dflash2-20261208.md).
 
 ## Not set
 
@@ -222,7 +232,7 @@ pi --no-session --model local-qwen4/qwen4-35b-a3b-iq4-xs --thinking off --print 
 pi --no-session --model local-qwen4/qwen4-35b-a3b-iq4-xs --thinking low --print "Use bash to run 'uname -m' and report the architecture."
 ```
 
-Checked on 6 December 2026 with Pi 1.8.0: `off`, `low` and `high` thinking levels answered correctly; `read` and `bash` tool calls ran; `high` returned reasoning separately from the answer. The IQ4_XS registration passed a new-session `off` smoke with `iq4 production ok`. The first Pi system prompt may take tens of seconds before later turns reuse the cached prefix. The service has one slot shared with the Web UI, so concurrent requests queue.
+Checked on 6 December 2026 with Pi 1.8.0: `off`, `low` and `high` thinking levels answered correctly; `read` and `bash` tool calls ran; `high` returned reasoning separately from the answer. The IQ4_XS registration passed a new-session `off` smoke with `iq4 production ok`. The first Pi system prompt may take tens of seconds before later turns reuse the cached prefix. The service has four slots shared with the Web UI; a fifth concurrent request queues.
 
 To remove the provider, restore the backup or run `jq 'del(.providers["local-qwen4"])'` on `models.json` through the same temporary-file steps.
 
@@ -247,12 +257,14 @@ After any change, check all of the following:
 4. `The capital of France is` continues with ` Paris.`.
 5. `curl --compressed http://192.168.1.209:9931/` returns HTTP 200; the embedded UI is gzip-only in this runtime.
 
+Runtime `5fd1bc2` qualification on 8 December 2026, with the four-slot unit: 12.533, 12.542 and 12.561 tok/s (median 12.542); 40/54 drafts; `Paris` smoke, both aliases, Web UI and affinity passed. The same runtime measured 12.90 tok/s with `--ctx-size 131072 --parallel 1`: four slots cost 2.6% single-stream decode and 6.4 GiB.
+
 Runtime `08345f0` qualification on 7 December 2026: 12.894, 12.934 and 12.933 tok/s (median 12.933); 40/54 drafts on each run; a 2471-token prompt processed at 43.79 tok/s. The `Paris` smoke, both aliases, the Web UI and the worker affinity passed.
 
 IQ4_XS qualification on 6 December 2026: 11.790, 11.837 and 11.829 tok/s (median 11.829); 40/54 drafts on each run. The `Paris` smoke passed, the canonical and compatibility API aliases were present, Pi returned `iq4 production ok`, and the embedded Web UI returned HTTP 200 when gzip was accepted. The 5 December UD-Q4_K_M unit remains the rollback model.
 
 ## Roll back
 
-To roll back the 7 December runtime, run `ln -sfn 37f8eda ~/.local/lib/llama-qwen4/current`, restore `--ubatch-size 512` from the `llama-qwen4-cix-p1.service.bak-37f8eda-ub512-*` backup, then reload and restart the service. To roll back the model, restore the saved installed-unit backup or replace the IQ4_XS `--model` path and canonical alias with the UD-Q4_K_M values, then reload and restart the service. Keep at least one known-good runtime under `~/.local/lib/llama-qwen4/`. To stop serving, run `systemctl --user disable --now llama-qwen4-cix-p1.service`.
+To roll back the 8 December runtime, run `ln -sfn 08345f0 ~/.local/lib/llama-qwen4/current` and restart. To roll back the 7 December runtime, run `ln -sfn 37f8eda ~/.local/lib/llama-qwen4/current`, restore `--ubatch-size 512` from the `llama-qwen4-cix-p1.service.bak-37f8eda-ub512-*` backup, then reload and restart the service. To roll back the model, restore the saved installed-unit backup or replace the IQ4_XS `--model` path and canonical alias with the UD-Q4_K_M values, then reload and restart the service. Keep at least one known-good runtime under `~/.local/lib/llama-qwen4/`. To stop serving, run `systemctl --user disable --now llama-qwen4-cix-p1.service`.
 
 The background launcher [run-qwen4-server.sh](../../../benchmarks/cix-p1/qwen4-35b-a3b-20261205/run-qwen4-server.sh) is retained as campaign evidence. Do not run it while the service owns port 9931.

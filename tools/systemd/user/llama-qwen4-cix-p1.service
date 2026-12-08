@@ -17,7 +17,7 @@ ExecStart=%h/.local/lib/llama-qwen4/current/bin/llama-server \
     --spec-draft-model %h/models/Qwen4-35B-A3B/mtp-Qwen4-35B-A3B-Q8_0.gguf \
     --spec-type draft-mtp --spec-draft-n-min 1 --spec-draft-n-max 1 \
     --host 0.0.0.0 --port 9931 --webui \
-    --ctx-size 131072 --parallel 1 \
+    --ctx-size 524288 --parallel 4 \
     --threads 8 --threads-batch 8 --threads-draft 8 --threads-batch-draft 8 --poll 0 \
     --batch-size 2048 --ubatch-size 1024 --cache-prompt \
     --cache-type-k q8_0 --cache-type-v q8_0 \

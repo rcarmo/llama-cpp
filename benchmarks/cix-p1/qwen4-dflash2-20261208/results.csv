@@ -1,0 +1,14 @@
+series,source,configuration,draft,draft_n_max,req1_tok_s,req2_tok_s,req3_tok_s,accepted_drafted,notes
+tap,08345f0+exp,stream mean (previous tap),dflash2 q8_0,3,7.054,7.904,8.023,22/121 26/108 27/105,64 tokens per request
+tap,08345f0+exp,attention mix of tapped layer,dflash2 q8_0,3,9.514,8.867,11.130,32/88 30/96 37/75,adopted in 5fd1bc2
+tap,08345f0+exp,stream 0,dflash2 q8_0,3,6.842,7.019,7.994,21/124 22/120 27/105,
+tap,08345f0+exp,previous layer attention mix,dflash2 q8_0,3,8.145,6.888,8.367,27/102 21/123 28/100,
+tap,08345f0+exp,previous layer FFN mix,dflash2 q8_0,3,8.421,8.219,9.212,28/99 28/104 32/93,
+length,08345f0+exp,attention mix,dflash2 q8_0,1,13.024,12.931,12.847,27/35 27/36 27/36,
+length,08345f0+exp,attention mix,dflash2 q8_0,2,8.924,8.959,10.671,29/67 29/67 34/55,
+length,08345f0+exp,attention mix,dflash2 q8_0,5,7.463,6.845,7.481,35/134 32/145 34/130,
+precision,08345f0+exp,attention mix,dflash2 bf16,1,12.334,12.070,12.004,28/35 27/36 27/36,
+final,5fd1bc2,attention mix,dflash2 q8_0,1,13.039,12.906,12.833,27/35 27/36 27/36,
+final,5fd1bc2,production,mtp q8_0,1,13.507,12.989,14.149,28/34 27/36 30/33,kept in production
+slots,5fd1bc2,ctx 524288 parallel 4,mtp q8_0,1,12.550,12.573,12.559,40/54 x3,fixed 96-token request; RSS 30.1 GiB
+slots,5fd1bc2,ctx 131072 parallel 1,mtp q8_0,1,12.902,12.906,12.892,40/54 x3,fixed 96-token request; RSS 23.7 GiB
