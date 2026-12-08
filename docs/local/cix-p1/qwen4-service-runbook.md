@@ -41,7 +41,7 @@ ExecStart=%h/.local/lib/llama-qwen4/current/bin/llama-server \
     --spec-draft-model %h/models/Qwen4-35B-A3B/mtp-Qwen4-35B-A3B-Q8_0.gguf \
     --spec-type draft-mtp --spec-draft-n-min 1 --spec-draft-n-max 1 \
     --host 0.0.0.0 --port 9931 --webui \
-    --ctx-size 131072 --parallel 1 \
+    --ctx-size 524288 --parallel 4 \
     --threads 8 --threads-batch 8 --threads-draft 8 --threads-batch-draft 8 --poll 0 \
     --batch-size 2048 --ubatch-size 1024 --cache-prompt \
     --cache-type-k q8_0 --cache-type-v q8_0 \
@@ -94,7 +94,7 @@ WantedBy=default.target
 
 | Option | Reason |
 |---|---|
-| `--ctx-size 131072 --parallel 1` | One interactive slot with 128K context. Q8_0 K/V for the 10 attention layers is about 1.3 GiB at this size; Qwen4 QSA attends to at most 2048 cells, so speed does not depend on the reserved size. Pi still declares 32768 tokens. |
+| `--ctx-size 524288 --parallel 4` | Four concurrent conversations, each slot 131072 tokens (the pool is split evenly). Q8_0 K/V for the 10 attention layers is about 1.3 GiB per 128K tokens, so roughly 5.2 GiB total for all four slots, well inside `MemoryMax=52G`. Qwen4 QSA attends to at most 2048 cells, so speed does not depend on the reserved size. Pi declares 131072 tokens, matching the per-slot size. |
 | `--threads 8 --threads-batch 8` | Target model decode and prompt workers, one per A720 core. |
 | `--threads-draft 8 --threads-batch-draft 8` | Same worker count for the MTP context. |
 | `--poll 0` | Has no effect with the OpenMP build: OpenMP manages its own waits (9.942 against 9.902 tok/s target-only with `--poll 50`). Do not use `--poll 0` with a `GGML_OPENMP=OFF` build; see the [kernel report](qwen4-cpu-kernels-20261207.md#threading). |
@@ -182,7 +182,7 @@ jq '.["$schema"] = "https://pi.dev/schemas/models.schema.json" | .providers["loc
     "reasoning": true,
     "thinkingLevelMap": {"off": "off", "minimal": null, "low": "low", "medium": null, "high": "high", "xhigh": "xhigh"},
     "input": ["text"],
-    "contextWindow": 32768,
+    "contextWindow": 131072,
     "maxTokens": 8192,
     "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}
   }]
@@ -202,8 +202,8 @@ trap - EXIT
 | `thinkingFormat: "chat-template"` | Sends thinking control as `chat_template_kwargs`, which the server passes to the Jinja template. |
 | `enable_thinking` and `reasoning_effort` | The Qwen4 template raises `Conflicting thinking settings` when only `reasoning_effort=off` is sent, because the server defaults `enable_thinking` to true. Sending both keeps them consistent. |
 | `thinkingLevelMap` | The template accepts `off`, `low`, `high` and `xhigh` only. Pi's `minimal` and `medium` levels are hidden. |
-| `contextWindow: 32768` | Matches `--ctx-size` in the unit. |
-| `maxTokens: 8192` | Leaves room for prompt and tool history in the 32K context. |
+| `contextWindow: 131072` | Matches the per-slot context (`--ctx-size 524288 / --parallel 4`) in the unit. |
+| `maxTokens: 8192` | Leaves room for prompt and tool history in the 128K slot. |
 | `input: ["text"]` | The service loads no multimodal projector. |
 
 The registration does not change `defaultProvider` or `defaultModel` in `settings.json`. Select the model per session:
