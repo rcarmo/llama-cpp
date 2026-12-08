@@ -119,6 +119,10 @@ WantedBy=default.target
 | `MemorySwapMax=0` | Keeps the K/V cache out of zram. |
 | `NoNewPrivileges`, `PrivateTmp` | Basic hardening; both work in this user manager. |
 
+## Retune, 8 December 2026
+
+`-fa on` and `--checkpoint-min-step 1024` were compared with the installed unit on runtime `5fd1bc2`; both were within noise for decode and prompt-cache reuse, so the unit keeps the defaults. See the [DFlash2 report](qwen4-dflash2-20261208.md#retune).
+
 ## Alternative drafter: DFlash2
 
 RadixArk's Qwen4 DFlash2 drafter is installed in `~/models/Qwen4-35B-A3B-Dflash2/` (Q8_0 and BF16 GGUF) and works with runtime `5fd1bc2` or later. It decodes at 12.83-13.04 tok/s against 12.99-14.15 tok/s for MTP in the same trial, so it is not enabled. To switch, replace `--spec-draft-model`, `--spec-type`, `--spec-draft-n-min` and `--spec-draft-n-max` in the unit with:

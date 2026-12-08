@@ -11,6 +11,7 @@ DFlash2 works on this engine after the tap fix: with a 1-token draft it accepts 
 - [Results CSV](results.csv): tap, draft length, precision, final and slot-configuration series.
 - [Model manifest](models.json).
 - [Conversion script](reproduce/convert-dflash2.sh) and [trial script](reproduce/dflash-test.sh).
+- [Retune results](evidence/retune.txt) and [script](reproduce/retune.sh).
 - [SHA256SUMS](SHA256SUMS) covers the campaign files.
 
 ## Workload
