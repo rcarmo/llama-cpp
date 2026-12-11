@@ -32,7 +32,40 @@ The 12-token cap won both sets (+3.1%, +3.3% aggregate). All 24 scored requests 
 
 The indexed arm used `--spec-type ngram-map-k,draft-mtp --spec-ngram-map-k-size-n 6 --spec-ngram-map-k-size-m 8 --spec-ngram-map-k-min-hits 1`. It offered 0 and 24 lookup tokens on the two renames, versus 80 on each with simple lookup. MTP took over. This comparison changes match selection as well as lookup cost: `ngram-map-k` retains one position per hash slot, requires room for a full continuation at that position, and limits a known key by its last accepted count. The trial did not isolate which rule caused each miss. Keep simple lookup for this workload mix.
 
-The [TensorFold suffix recipe](https://github.com/aktor-lab/Qwen4-TensorFold-FITQ/blob/68afe674bfcc35074fdbee3bf210c80b9da43dae/receipts/gb10-fitq-suffix-tune-cabb6ad1e-20261209/README.md) suggests two further tests. First, choose short or long proposals from recent verified-prefix acceptance and measured CPU verification cost, falling back to MTP when the expected tokens per verification second are lower. Use the fixed 12-token profile as the control. Second, if lookup itself is costly near 131K, test a request-local index that retains several recent positions per key, rechecks token equality and permits short continuations. Test acceptance and rename coverage as well as lookup time. The recipe's CUDA graph buckets, DFlash2 tree pruning and GPU offload settings do not transfer directly to this CPU/MTP configuration. Neither further policy was implemented in this trial.
+## Wide-copy recipe and CPU limits, 11 December 2026
+
+The [TensorFold widecopy-127 receipt](https://github.com/aktor-lab/Qwen4-TensorFold-FITQ/blob/185296c8be8723ac8a6b7027453f01750a04808a/receipts/blackwell-fitq-dualarch-widecopy-127-20261211/README.md) compared a 31-token baseline, unguarded widening and a guarded policy. On GB10, the guarded policy gained 51.9% on a 1,600-token verbatim copy and 16.1% on a light edit. Its prose, fresh code and conversation controls averaged -0.29%; the four-stream control changed by -0.13%. On the RTX 5090, long pure copies gained 92-98% in the 40-prompt panel, while heavy rewrites and short thinking-on quotes gained little. The high-copy cells are stress tests, not tool-driven agent sessions.
+
+The [engine policy](https://github.com/aktor-lab/TensorFold/blob/1b61bf0dae8deea58670991c32c2a4b65a233d6f/zig/src/families/flashnext/drafts.zig) first chooses a normal draft length using observed acceptance grouped by suffix-match length and estimated verification cost. It falls back to DFlash2 when lookup is not expected to beat it. A lone stream can consider 63 or 127 proposals only after at least 31 copy tokens have been accepted in a verification round. A rejection or a DFlash2 round clears this eligibility. The upper bucket also needs enough known continuation and cannot exceed four times the matched suffix length. The GPU-specific costs and CUDA graph buckets are not CPU measurements.
+
+On cix-acpi, the same CPU build and model compared fixed caps at a six-token match. One single-slot sweep used a 32-entry Python mapping for verbatim copy and function rename (728 output tokens each), plus fresh prose (101 tokens). The code responses started after a supplied opening fence and stopped at the closing fence; checks compared the copied source and the expected renamed syntax tree. The effective inputs were 959-1,694 tokens, with prompt reuse enabled. All 15 scored requests passed and the output token IDs matched the 8-token arm. The caps ran in ascending order, once per case. The largest two caps worked, but neither beat 31 across the two copy-heavy cases.
+
+| Fixed cap | Verbatim tok/s | Light edit tok/s | Copy aggregate tok/s | Prose tok/s |
+|---|---:|---:|---:|---:|
+| 8 | 15.35 | 15.27 | 15.31 | 13.26 |
+| 12 | 18.50 | 18.66 | 18.58 | 13.35 |
+| 31 | 22.69 | 23.37 | 23.03 | 13.25 |
+| 63 | 21.64 | 22.94 | 22.27 | 13.32 |
+| 127 | 21.57 | 24.25 | 22.83 | 13.29 |
+
+A separate held-out OpenAI chat loop used automatic tool selection. The model called `read_artifact` for source and a manifest; the client validated each call and returned only the matching inert fixture. The remaining turns renamed the function, edited the manifest after scripted test feedback, and wrote a short review. Checks covered the exact tool arguments, the renamed syntax tree, JSON values and a prose review with no tool call. All 15 scored turns passed. Inputs ranged from 1,357 to 3,033 tokens, and warm turns reused 1,387-2,996. There was one run per cap, in the order 8/12/31; the 63- and 127-token caps were not tested in this loop. Each pair of tool-call outputs and the rename matched token IDs across caps; the 12-token JSON and both wider-cap reviews differed. Peak process RSS was 23.53 GiB and sampled temperature peaked at 51 C.
+
+| Agent turn | Cap 8 tok/s | Cap 12 tok/s | Cap 31 tok/s |
+|---|---:|---:|---:|
+| Read source tool call | 12.24 | 11.79 | 10.00 |
+| Rename from tool result | 15.59 | 18.39 | 25.60 |
+| Read manifest tool call | 11.64 | 10.95 | 8.41 |
+| JSON edit after feedback | 19.49 | 14.02 | 13.97 |
+| Low-repetition review | 12.18 | 11.40 | 11.38 |
+| Aggregate decode | 15.81 | 14.95 (-5.4%) | 16.31 (+3.2%) |
+
+The first verbatim and light-edit probes were rejected because the 8-token baseline added unrequested commentary; the first required-tool probe hit the output cap without a parsed tool call. These pilot requests are excluded from the tables. The corrected sweep and auto-tool loop use separate workloads and are not an ABBA replication of the recipe. Thinking-on, concurrent traffic, long-context limits near 131K and the actual adaptive policy were not measured. The live service resumed with the original 6/8 flags.
+
+## Adaptive policy for llama.cpp
+
+The 31-token cap gained 64% on the agent's rename while losing 28% on its JSON edit and second tool call. This is a reason to port the recipe's adaptive decision, not to make 31 the default. Keep a request-local estimate of verified prefix length, make normal width and MTP fallback decisions by expected tokens per measured CPU verify second, and only widen after a confirmed full copy. Keep the 31/63/127 buckets as experiment arms; drop the wider buckets if CPU and checkpoint costs outweigh their acceptance gains. A bounded multi-match index is a separate change: retain several recent positions per key, recheck token equality and permit short continuations before benchmarking it against the simple matcher.
+
+The controller must observe the original offered length and its verified prefix once. In `tools/server/server-context.cpp`, a partial acceptance may restore a checkpoint and replay the accepted prefix plus a replacement token. Counting the replay as another success would widen after a rejection. Record the original outcome, apply it only after successful commit, and keep the existing drafter acceptance callbacks and sampler behaviour unchanged. Clear widening state on request start, a lookup miss, a partial acceptance or MTP fallback. Measure verification and replay cost at matched context sizes and active slot counts. Compare the opt-in controller with fixed 8, 12 and 31 on held-out tool loops, reporting repeated turns and short tool calls separately. This trial did not implement that controller.
 
 ## Earlier comparison against MTP alone, 11 December 2026
 
