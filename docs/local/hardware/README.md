@@ -6,7 +6,7 @@ The local work spans four platforms, with shared notes for work that applies to 
 
 ## Platforms
 
-* [CIX P1](../cix-p1/qwen4-suffix-mtp-20261211.md) -- Qwen4 prompt lookup with MTP fallback on Cortex-A720.
+* [CIX P1](../cix-p1/qwen4-suffix-mtp-20261211.md) -- adaptive Qwen4 suffix drafts with MTP fallback on Cortex-A720.
 
 * [SpaceMIT K3](../spacemit-k3/README.md) -- RISC-V build notes, dense fallback experiments, K3 matmul reports and later compact-IQ follow-ups.
 * [LattePanda Sigma / Intel Core i5-1340P](../intel-i5-1340p/README.md) -- Inkling CPU operations, Bonsai 2.5 PTQ1 research, historical Gemma zero-copy work, and retained Huihui and Bonsai PQ2 profiles, and dated Qwen, Ornith, Gemma, Maple and Intel Xe evidence on `sigma`.

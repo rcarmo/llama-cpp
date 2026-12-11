@@ -6,7 +6,7 @@ This index is for the local fork's benchmark evidence, not for upstream benchmar
 
 ## Hardware entry points
 
-* [CIX P1 Qwen4 suffix lookup](../docs/local/cix-p1/qwen4-suffix-mtp-20261211.md) -- paired CPU decode rates and reproduction notes.
+* [CIX P1 Qwen4 suffix lookup](../docs/local/cix-p1/qwen4-suffix-mtp-20261211.md) -- fixed and adaptive CPU decode rates, four-slot checks and reproduction notes.
 
 * [ThinkingCap and five-model comparison, 24 October](intel-1340p/thinkingcap-gemma4-20261024/README.md) -- historical 64K deployment and completed CPU measurements.
 

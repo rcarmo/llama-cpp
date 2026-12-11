@@ -6,7 +6,7 @@ The same work can be read by model family instead of by host. That matters whene
 
 ## Qwen
 
-* Qwen4-35B-A3B: [CIX P1 suffix lookup with MTP fallback](../cix-p1/qwen4-suffix-mtp-20261211.md), measured 11 December 2026.
+* Qwen4-35B-A3B: [CIX P1 adaptive suffix drafting with MTP fallback](../cix-p1/qwen4-suffix-mtp-20261211.md), measured 11 December 2026.
 
 * Qwen4-35B-A3B: [RTX 3060 setup, web UI and tuning](../rtx3060/qwen4-35b-a3b-20261204.md), measured 4 December 2026.
 

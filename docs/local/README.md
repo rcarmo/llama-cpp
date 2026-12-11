@@ -12,7 +12,7 @@ Server builds default to `LLAMA_BUILD_UI=ON`, with `LLAMA_USE_PREBUILT_UI=ON` as
 
 ## Start here
 
-* [Qwen4 suffix lookup on CIX P1](cix-p1/qwen4-suffix-mtp-20261211.md): opt-in CPU flags and decode throughput.
+* [Qwen4 suffix lookup on CIX P1](cix-p1/qwen4-suffix-mtp-20261211.md): live adaptive CPU profile, paired decode rates and fixed-width rollback.
 
 * [Qwen4-35B-A3B on RTX 3060, 4 December 2026](rtx3060/qwen4-35b-a3b-20261204.md): current upstream-pinned service, web UI, measured tuning and limitations.
 

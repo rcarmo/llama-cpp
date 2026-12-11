@@ -1,8 +1,60 @@
 # Qwen4 suffix lookup on CIX P1
 
-On cix-acpi, raising the prompt-lookup draft cap from 8 to 12 tokens increased aggregate Qwen4 decode from 14.62 to 15.09 tok/s (+3.2%) across two fixture sets. Repeated edits gained 4.3%; the controls were flat. The live service still uses the 8-token cap with MTP fallback. The 12-token profile is opt-in.
+Adaptive suffix drafting with MTP fallback is live on cix-acpi. It raised pooled Qwen4 decode from 15.04 to 17.37 tok/s (+15.5%) across two complete tool-and-edit sessions. The fixed 8- and 12-token profiles remain available.
 
-## Opt in
+## Adaptive drafts for tool-and-edit sessions
+
+Use [`qwen4-suffix-mtp-adaptive.args`](qwen4-suffix-mtp-adaptive.args) on a server build that supports `--spec-ngram-simple-adaptive`. Keep the Q8_0 MTP head and `--spec-draft-n-min 1 --spec-draft-n-max 1`. The picker starts at 8, tries 12 and then 31 after fully verified copies, and checks measured committed tokens per elapsed verification window before widening again. The estimate includes replay cost and may include other work in a shared server batch. A miss or partial acceptance resets the width; accepting less than half skips lookup for one round, letting MTP propose. The estimates reset on the next request. The controller does not compare the measured MTP rate against lookup, and the 31-token ceiling is specific to this CPU trial. For fixed 6/8, remove `--spec-ngram-simple-adaptive` and set `--spec-ngram-simple-size-m 8`.
+
+The native candidate used `5fd1bc2bb` with the adaptive patch, GCC 14.2, eight Cortex-A720 cores, one 24,576-token slot, Qwen4-35B-A3B UD-IQ4_XS, Q8_0 KV, MTP1 and Pi-LoRA at scale 1. Every arm used the same binary and greedy settings. The two complete fixtures ran in orders 8/adaptive/12/31 and adaptive/8/31/12. Each round exercised two parsed read-only tool calls with exact argument checks and inert results, a Python AST-checked rename, a JSON edit after test feedback, and a short review. Effective inputs ranged from 222 to 4,865 tokens, with 252 to 4,826 reused on warm turns. All 40 complete-session checks passed.
+
+| Decode tok/s | Fixed 8 | Fixed 12 | Fixed 31 | Adaptive 8/12/31 |
+|---|---:|---:|---:|---:|
+| Session A | 15.16 | 15.38 | 15.96 | 17.08 |
+| Session B | 14.93 | 15.46 | 16.64 | 17.65 |
+| Pooled (first token excluded) | 15.04 | 15.42 | 16.31 | 17.37 |
+| Code renames | 15.13 | 18.23 | 23.42 | 21.71 |
+| JSON edits | 16.28 | 13.88 | 13.22 | 15.30 |
+| Parsed tool calls | 12.31 | 11.44 | 9.36 | 12.20 |
+| Low-repetition reviews | 12.03 | 11.64 | 11.01 | 11.78 |
+
+Adaptive won both complete sessions (+12.6% and +18.2% over fixed 8). The pooled rename gained 43.5%; JSON edits lost 6.0%, tool calls lost 0.9%, and reviews lost 2.1%. The combined edits gained 19.7%. Seven of ten paired token streams matched; JSON formatting and review text accounted for the other three. In a separate 2,655-token opening check, both fixed 8 and adaptive described the requested read instead of calling the tool and produced the same token IDs. Those requests did not continue and are excluded from the complete-session table. Peak unprofiled RSS on the larger complete session grew by 21 MiB over fixed 8, to 23.78 GiB. Maximum sampled temperature across the matrix was 51 C.
+
+### Four slots and rollback
+
+One matched four-slot run per arm passed all 16 tool-call and JSON checks. Both arms reused 235 prompt tokens per edit. Pooled decode was 5.24 versus 5.36 tok/s (+2.4%), using the same sum-of-decode-times metric as the single-slot trials. The four short JSON edits fell from 6.03 to 5.62 tok/s (-6.7%); opening tool calls were faster in this pair, with different batch overlap despite matching output lengths and semantics. Peak RSS rose by 277 MiB to 32.45 GiB. An earlier four-slot run with larger JSON fixtures hit its 110-second client deadline before completing the edits. These checks cover concurrent short requests on four configured 131,072-token slots; they did not fill those slots or establish a concurrent throughput gain beyond this pair.
+
+The live `llama-qwen4-cix-p1.service` uses the pinned `~/.local/lib/llama-qwen4/5fd1bc2-adaptive-suffix/bin` bundle. The old bundle remains at `~/.local/lib/llama-qwen4/current` (`5fd1bc2`). At promotion, the installed binary and library mappings, LAN UI, four concurrent tool-and-JSON dialogues, prompt reuse, and SSE arithmetic passed. The model, Pi-LoRA scale, MTP head, Q8_0 KV and four-slot configuration are unchanged.
+
+To restore the exact fixed 6/8 setup on cix-acpi, wait until all four LAN `/slots` entries report `is_processing: false`, then run:
+
+```sh
+unit=llama-qwen4-cix-p1.service
+user_units="$HOME/.config/systemd/user"
+cp -p -- "$user_units/rollback/$unit/pi-lora.before-adaptive-suffix.conf" \
+    "$user_units/$unit.d/pi-lora.conf" &&
+systemctl --user daemon-reload && systemctl --user restart "$unit"
+```
+
+Check `/health`, the four slot sizes and a request against the live model alias after the restart. Only the drop-in needs restoring; `current` was left on the old bundle.
+
+### CPU and allocations
+
+A matched parsed-read and rename pair reproduced the gain with both profilers and the same output lengths. At 79 Hz, perf sampled 608 versus 537 user CPU seconds (fixed 8 vs adaptive, -11.6%). The largest kernels were Q8_0 dot products (25.1% vs 26.0%), IQ4_XS expert dot products and tiled i8mm. The larger i8mm tile's share rose from 5.65% to 7.51% as the target processed wider windows, while total CPU time fell. Speculative checkpoint restores dropped from 22 to 7 (109 to 35 ms in the restore calls alone); the trace recorded one replay for each restore and a maximum original proposal of 31. The policy reduces repeated target evaluations without changing the kernels or skipping verification.
+
+Heaptrack recorded 2.740M versus 2.708M allocation calls (-1.2%), 593K versus 580K temporary allocations (-2.2%), and 2.84 GB peak heap for both at the tool's display precision. Model-load UTF-8 conversion accounted for 248K temporary calls per arm at the identified stack, and scheduler and tensor buffers dominated the resolved peak. About 1.01M fixed-arm allocation events appeared under an unresolved symbol, so the stack breakdown cannot attribute the full difference. The controller has bounded per-slot state and does not allocate per observation. Tokeniser and scheduler tuning would address shared model startup costs and is outside this decode change.
+
+### Reused paths
+
+| Feature and source | Status | Check |
+|---|---|---|
+| Simple suffix scan (`common/ngram-map.cpp`) | Applied; only its width changes | Same-binary 8/12/31/adaptive matrix |
+| Ordered draft selection and MTP (`common/speculative.cpp`) | Applied; a lookup miss leaves the slot eligible for MTP | Parsed reads and the low-repetition review |
+| Recurrent checkpoints (`tools/server/server-context.cpp`) | Adapted; feedback preserves the original offer and verified prefix | CPU trace and `test-ngram-adaptive`, including zero accepted tokens |
+| Prompt reuse and Pi-LoRA | Applied without changes | Warm-turn cache counts and exact tool/AST/JSON checks |
+| Multi-position suffix indexing | Deferred; a separate indexed comparison lost 3.3% overall | Fixed-width indexed comparison below |
+
+## Fixed-width profiles
 
 In a copy of the MTP-enabled llama-server invocation, replace `--spec-type draft-mtp` with the arguments in [`qwen4-suffix-mtp.args`](qwen4-suffix-mtp.args) (one argument per line):
 
@@ -14,7 +66,7 @@ In a copy of the MTP-enabled llama-server invocation, replace `--spec-type draft
 
 Keep the existing MTP model, `--spec-draft-n-min 1` and `--spec-draft-n-max 1`. The n-gram matcher proposes what followed an earlier match of the current six-token suffix, with up to eight continuation tokens. MTP runs when there is no lookup proposal. The target verifies every draft. This uses the existing GGUF and requires no FITQ weights or code changes. To disable lookup, remove both n-gram size flags and restore `--spec-type draft-mtp`.
 
-For the [12-token profile](qwen4-suffix-mtp-12.args), change only `--spec-ngram-simple-size-m 8` to `--spec-ngram-simple-size-m 12`. To return to the live profile, restore `8`.
+For the [12-token profile](qwen4-suffix-mtp-12.args), change only `--spec-ngram-simple-size-m 8` to `--spec-ngram-simple-size-m 12`. To return to the fixed baseline, restore `8`.
 
 ## Longer drafts versus indexed lookup, 11 December 2026
 
@@ -61,11 +113,11 @@ A separate held-out OpenAI chat loop used automatic tool selection. The model ca
 
 The first verbatim and light-edit probes were rejected because the 8-token baseline added unrequested commentary; the first required-tool probe hit the output cap without a parsed tool call. These pilot requests are excluded from the tables. The corrected sweep and auto-tool loop use separate workloads and are not an ABBA replication of the recipe. Thinking-on, concurrent traffic, long-context limits near 131K and the actual adaptive policy were not measured. The live service resumed with the original 6/8 flags.
 
-## Adaptive policy for llama.cpp
+## Design notes from the fixed-cap trial
 
 The 31-token cap gained 64% on the agent's rename while losing 28% on its JSON edit and second tool call. This is a reason to port the recipe's adaptive decision, not to make 31 the default. Keep a request-local estimate of verified prefix length, make normal width and MTP fallback decisions by expected tokens per measured CPU verify second, and only widen after a confirmed full copy. Keep the 31/63/127 buckets as experiment arms; drop the wider buckets if CPU and checkpoint costs outweigh their acceptance gains. A bounded multi-match index is a separate change: retain several recent positions per key, recheck token equality and permit short continuations before benchmarking it against the simple matcher.
 
-The controller must observe the original offered length and its verified prefix once. In `tools/server/server-context.cpp`, a partial acceptance may restore a checkpoint and replay the accepted prefix plus a replacement token. Counting the replay as another success would widen after a rejection. Record the original outcome, apply it only after successful commit, and keep the existing drafter acceptance callbacks and sampler behaviour unchanged. Clear widening state on request start, a lookup miss, a partial acceptance or MTP fallback. Measure verification and replay cost at matched context sizes and active slot counts. Compare the opt-in controller with fixed 8, 12 and 31 on held-out tool loops, reporting repeated turns and short tool calls separately. This trial did not implement that controller.
+The controller must observe the original offered length and its verified prefix once. In `tools/server/server-context.cpp`, a partial acceptance may restore a checkpoint and replay the accepted prefix plus a replacement token. Counting the replay as another success would widen after a rejection. Record the original outcome, apply it only after successful commit, and keep the existing drafter acceptance callbacks and sampler behaviour unchanged. Clear widening state on request start, a lookup miss, a partial acceptance or MTP fallback. Measure verification and replay cost at matched context sizes and active slot counts. Compare the opt-in controller with fixed 8, 12 and 31 on held-out tool loops, reporting repeated turns and short tool calls separately. The fixed-cap trial did not exercise the controller; the adaptive results are above.
 
 ## Earlier comparison against MTP alone, 11 December 2026
 
