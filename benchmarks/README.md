@@ -6,6 +6,8 @@ This index is for the local fork's benchmark evidence, not for upstream benchmar
 
 ## Hardware entry points
 
+* [CIX P1 Qwen4 suffix lookup](../docs/local/cix-p1/qwen4-suffix-mtp-20261211.md) -- paired CPU decode rates and reproduction notes.
+
 * [ThinkingCap and five-model comparison, 24 October](intel-1340p/thinkingcap-gemma4-20261024/README.md) -- historical 64K deployment and completed CPU measurements.
 
 * Nemotron Lightning: [Intel strict handoff, 7 October 2026](intel-1340p/nemotron-lightning-zero-copy-20261007/README.md), experimental state/lifetime and fixed-token evidence.
