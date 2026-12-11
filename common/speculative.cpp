@@ -2566,14 +2566,19 @@ struct common_speculative_impl_ngram_simple : public common_speculative_impl {
             if (!adaptive.empty()) {
                 auto & policy = adaptive[seq_id];
                 const int remaining = dp.n_max < 0 ? config.size_mgram : dp.n_max;
-                const int width = policy.limit(config.size_mgram, remaining);
+                const int width = policy.probe_limit(config.size_mgram, remaining, dp.ngram_wide_alone);
                 if (width < config.size_ngram) {
                     policy.miss();
                     continue;
                 }
                 cfg.size_mgram = width;
             }
-            *dp.result = common_ngram_simple_draft(cfg, *dp.prompt, dp.id_last);
+            int match = 0;
+            const bool wide_probe = !adaptive.empty() && cfg.size_mgram > common_ngram_adaptive::normal_cap;
+            *dp.result = common_ngram_simple_draft(cfg, *dp.prompt, dp.id_last, wide_probe ? &match : nullptr);
+            if (wide_probe) {
+                dp.result->resize(common_ngram_adaptive::fit_wide(dp.result->size(), match));
+            }
             if (!adaptive.empty() && dp.result->empty()) {
                 adaptive[seq_id].miss();
             }

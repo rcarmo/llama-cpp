@@ -48,7 +48,7 @@ static std::string common_tokens_to_str(const llama_tokens & inp, size_t start, 
  */
 llama_tokens common_ngram_simple_draft(
         const common_ngram_simple_config & config,
-        const llama_tokens & tokens, llama_token sampled) {
+        const llama_tokens & tokens, llama_token sampled, int * matched) {
 
     // Simple implementation of self-speculative decoding without a draft model.
     //
@@ -62,7 +62,7 @@ llama_tokens common_ngram_simple_draft(
     llama_tokens draft_tokens;
 
     // We need at least n_draft_min + n_draft_max + 1 tokens.
-    if (cur_len <= static_cast<size_t>(n_draft_min + n_draft_max + 1)) {
+    if (cur_len <= n_draft_min + (matched ? n_draft_min : n_draft_max) + 1) {
         return draft_tokens;
     }
 
@@ -104,6 +104,14 @@ llama_tokens common_ngram_simple_draft(
             __func__, cur_len,
             match_pos, pattern.size(), copy_max);
 
+    if (matched) {
+        size_t span = n_draft_min;
+        while (span < 128 && span - n_draft_min < match_pos && span < cur_len + 1 &&
+                tokens[match_pos + n_draft_min - span - 1] == tokens[cur_len - span]) {
+            ++span;
+        }
+        *matched = span;
+    }
     draft_tokens.reserve(copy_max);
     for (size_t j = 0; j < copy_max; ++j) {
         draft_tokens.push_back(tokens[match_pos + n_draft_min + j]);

@@ -2,6 +2,16 @@
 
 Adaptive suffix drafting with MTP fallback is live on cix-acpi. It raised pooled Qwen4 decode from 15.04 to 17.37 tok/s (+15.5%) across two complete tool-and-edit sessions. The fixed 8- and 12-token profiles remain available.
 
+## Opt-in 127-token ceiling
+
+The [wide profile](qwen4-suffix-mtp-adaptive-wide127.args) adds 63- and 127-token rungs to the 8/12/31 controller. Use the separate `~/.local/lib/llama-qwen4/5fd1bc2-adaptive-wide127/bin/llama-server` on cix-acpi, or build `llama-server` from this fork. Replace the existing suffix arguments with this profile; keep the Q8_0 MTP head and `--spec-draft-n-min 1 --spec-draft-n-max 1`. Run on loopback with isolated state for experiments. The live service still uses the original cap-31 bundle and profile.
+
+The controller can go above 31 only while one request is processing. It checks for a full continuation and at least 16 matching tokens for 63 drafts or 32 for 127. The target verifies every draft. The controller reuses the original-window replay accounting, checks measured verify cost and drops back on a miss or rejection. The simple matcher still tests one matching position; the separate indexed alternative was slower on the earlier mixed workload.
+
+In one matched, single-slot, greedy 48-entry Python rename on the native `5fd1bc2bb` backport, both caps produced the expected edit and the same 1,281 token IDs from a 1,330-token prompt. Decode rose from 21.20 tok/s at cap 31 to 23.54 at cap 127 (+11.1%, first token excluded); prefill was 28.68 and 28.58 s respectively. The wider arm committed one 63-token proposal and three full 127-token proposals. It ran first. Both runs sampled 49 C after generation. An earlier longer copy hit the client deadline without a scored result. The production process exited cleanly during that earlier attempt; the cause was not established. The shorter pair thawed the replacement process without changing its PID, and all four 131K slots returned healthy.
+
+The native controller CTest passed, including clipping, contention, cost backoff and fallback. The copy pair establishes reachability, not a gain on held-out tool sessions or concurrent workloads. The wider rungs have no CPU/heap qualification for promotion.
+
 ## Adaptive drafts for tool-and-edit sessions
 
 Use [`qwen4-suffix-mtp-adaptive.args`](qwen4-suffix-mtp-adaptive.args) on a server build that supports `--spec-ngram-simple-adaptive`. Keep the Q8_0 MTP head and `--spec-draft-n-min 1 --spec-draft-n-max 1`. The picker starts at 8, tries 12 and then 31 after fully verified copies, and checks measured committed tokens per elapsed verification window before widening again. The estimate includes replay cost and may include other work in a shared server batch. A miss or partial acceptance resets the width; accepting less than half skips lookup for one round, letting MTP propose. The estimates reset on the next request. The controller does not compare the measured MTP rate against lookup, and the 31-token ceiling is specific to this CPU trial. For fixed 6/8, remove `--spec-ngram-simple-adaptive` and set `--spec-ngram-simple-size-m 8`.

@@ -8,10 +8,22 @@
 // One controller per request/sequence. Widths are the CIX screening points,
 // not the TensorFold GPU cost model. Learn from committed target windows only.
 struct common_ngram_adaptive {
-    static constexpr std::array<int, 3> widths = {8, 12, 31};
+    static constexpr std::array<int, 5> widths = {8, 12, 31, 63, 127};
+    static constexpr int normal_cap = 31;
 
     int limit(int cap, int remaining) const {
         return fallback ? 0 : std::min({widths[level], cap, remaining});
+    }
+
+    int probe_limit(int cap, int remaining, bool alone) const {
+        return limit(alone ? cap : std::min(cap, normal_cap), remaining);
+    }
+
+    // Wide rungs must fit both the known continuation and the actual matched span.
+    static int fit_wide(int offered, int match) {
+        if (offered >= 127 && match >= 32) return 127;
+        if (offered >= 63 && match >= 16) return 63;
+        return std::min(offered, normal_cap);
     }
 
     // Called on a lookup miss or the one round reserved for the next drafter.
@@ -25,6 +37,12 @@ struct common_ngram_adaptive {
             return;
         }
         accepted = std::clamp(accepted, 0, offered);
+        // A wide attempt may have used a smaller bucket because of the match or row budget.
+        if (widths[level] > normal_cap && offered < widths[level]) {
+            while (level > 2 && offered < widths[level]) {
+                --level;
+            }
+        }
         if (offered == widths[level] && elapsed_us > 0) {
             const double rate = double(accepted + 1) / double(elapsed_us);
             auto & ewma = rates[level];
