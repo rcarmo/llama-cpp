@@ -3863,6 +3863,9 @@ private:
 
         std::vector<server_slot *> generating;
         std::vector<server_slot *> drafting;
+        const bool ngram_wide_alone = params_base.speculative.ngram_simple_adaptive &&
+                params_base.speculative.ngram_simple.size_m > common_ngram_adaptive::normal_cap &&
+                std::count_if(slots.begin(), slots.end(), [](const auto & slot) { return slot.is_processing(); }) == 1;
 
         // determine which slots are generating and drafting
         iterate(slots, [&](server_slot & slot) {
@@ -3931,6 +3934,7 @@ private:
                             /* .result_q = */ spec_reject ? &slot.spec_draft_q : nullptr,
                             /* .temp     = */ slot.task->params.sampling.temp,
                             /* .seed     = */ slot.task->params.sampling.seed,
+                            /* .ngram_wide_alone = */ ngram_wide_alone,
                         };
 
                         if (params_base.speculative.ngram_simple_adaptive) {
