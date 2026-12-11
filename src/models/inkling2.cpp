@@ -187,22 +187,6 @@ ggml_tensor * llama_model_inkling2::graph::mix_stack(const std::vector<ggml_tens
     return mix_stacks[list] = res;
 }
 
-// the normalized states of list, last first: [norm(l_n-1), ..., norm(l_0)]
-// the stacks are kept per graph, so each block is normalized and copied once and not again for every later mix
-ggml_tensor * llama_model_inkling2::graph::mix_stack(const std::vector<ggml_tensor *> & list) {
-    const auto it = mix_stacks.find(list);
-    if (it != mix_stacks.end()) {
-        return it->second;
-    }
-
-    ggml_tensor * res = ggml_rms_norm(ctx0, ggml_reshape_3d(ctx0, list.back(), n_embd, 1, n_tokens), 1e-6f);
-    if (list.size() > 1) {
-        res = ggml_concat(ctx0, res, mix_stack(std::vector<ggml_tensor *>(list.begin(), list.end() - 1)), 1);
-    }
-
-    return mix_stacks[list] = res;
-}
-
 // attention over the depth: mix the earlier block outputs and cur with learned queries
 ggml_tensor * llama_model_inkling2::graph::mix(const std::vector<ggml_tensor *> & blocks, ggml_tensor * cur, ggml_tensor * query) {
     // [norm(b_n-1), ..., norm(b_0), norm(cur)]
