@@ -10,6 +10,8 @@ This directory is the raw evidence spine for the `sigma` work. It covers the Jul
 
 ## Start here
 
+* [Qwen4 GSQ-RCO CPU and agentic measurements](qwen4-gsq-20261211/README.md).
+
 * [ThinkingCap and five-model comparison,24October](thinkingcap-gemma4-20261024/README.md) -- frozen coding6/6,8P-SMT confirmation,raw results and resource groups.
 
 * [Flint throughput, strict zero-copy and coding, 23 October 2026](flint-zero-copy-20261023/README.md) -- CPU 50.43 prompt / 13.09 decode tok/s; GPU caches lose throughput; capped coding calibration retained and uncapped coding complete6/6,1053assertions; historical serving state; see current operating status.

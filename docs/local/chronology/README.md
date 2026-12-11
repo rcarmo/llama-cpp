@@ -4,6 +4,8 @@ The dated campaigns below are the quickest way to see what superseded what. Unda
 
 ## 2026-12
 
+* 2026-12-11 -- [Qwen4 GSQ-RCO on Sigma](../intel-i5-1340p/qwen4-gsq-20261211.md): CPU smoke, agentic ladder and packed kernel screen.
+
 * 2026-12-11 -- [Qwen4 suffix lookup on CIX P1](../cix-p1/qwen4-suffix-mtp-20261211.md): adaptive suffix drafts with MTP fallback; +15.5% pooled decode across two complete tool-and-edit sessions.
 
 * 2026-12-04 -- [Qwen4-35B-A3B on RTX 3060](../rtx3060/qwen4-35b-a3b-20261204.md): setup, matched runtime tuning, CPU/heap/GPU diagnostics and context limits.

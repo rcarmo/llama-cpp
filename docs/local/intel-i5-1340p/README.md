@@ -13,6 +13,8 @@ This subtree collects the local work on `sigma`: Intel Core i5-1340P, 31 GiB RAM
 
 ## Campaigns and design notes
 
+* [Qwen4 GSQ-RCO CPU tests](qwen4-gsq-20261211.md) -- trained model checks, agentic replay and the opt-in packed AVX-VNNI prototype.
+
 * [Flint throughput, 23 October 2026](flint-throughput-20261023.md) -- CPU 50.43 prompt / 13.09 decode tok/s; cache and strict zero-copy evidence. [Coding](../../../benchmarks/intel-1340p/flint-zero-copy-20261023/coding-unlimited/README.md): uncapped coding complete6/6,1053assertions; initial capped calibration retained; historical serving state; see current operating status.
 
 * [Nemotron Lightning strict zero-copy, 7 October 2026](nemotron-lightning-zero-copy-20261007.md) -- native H/MoE rollback/lifetime gates and exact Q4 state transfer; fixed-token timing screen only, not deployed.
