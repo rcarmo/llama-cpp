@@ -43,6 +43,14 @@ The dated campaigns below are the quickest way to see what superseded what. Unda
 * 2026-10-23 -- [Upstream merge and model-free validation](../cross-platform/upstream-sync-20261023.md); no weights, service restoration or deployment
 * 2026-10-23 -- [Model-serving removal/status](../intel-i5-1340p/model-serving-status-20261023.md) supersedes older deployment statements. [Flint throughput, strict zero-copy and coding](../../../benchmarks/intel-1340p/flint-zero-copy-20261023/README.md): 50.43/13.09 prompt/decode tok/s; capped coding calibration retained, uncapped coding complete6/6,1053assertions; historical serving state; see current operating status.
 
+## 2026-12
+
+* 2026-12-05 -- [Qwen4-35B-A3B on CIX P1](../cix-p1/qwen4-35b-a3b-20261205.md): fused Qwen4 GGUF loading, 128-bit SVE repack dispatch and AArch64 BF16 dot; live MTP decode 9.232 to 12.141 tok/s; PanVK Vulkan rejected.
+* 2026-12-06 -- [CIX P1 hybrid placement and Qwen4 hot-expert cache](../cix-p1/qwen4-hybrid-20261206.md): PanVK MTP and SLRU controls work but remain slower; static cache residency was neutral; UD-IQ4_XS was enabled at an 11.829 tok/s production median.
+* 2026-12-06 -- [Pi registration for the CIX P1 Qwen4 service](../cix-p1/qwen4-service-runbook.md#register-pi): `local-qwen4` provider with thinking and tool calls checked; the hosted default model is unchanged.
+* 2026-12-07 -- [Qwen4 CPU kernels and build settings on CIX P1](../cix-p1/qwen4-cpu-kernels-20261207.md): Q8_0 GQA flash attention, Q5_K/IQ4_XS I8MM, AArch64 tiled K-quant matmul, Armv9.2/A720 build and ubatch 1024; prompt processing 28.50 to 54.01 tok/s; runtime `08345f0` deployed at a 12.933 tok/s fixed-request median.
+* 2026-12-08 -- [Qwen4 DFlash2 drafter on CIX P1](../cix-p1/qwen4-dflash2-20261208.md): RadixArk DFlash2 converted to GGUF and the Qwen4 DFlash tap corrected; DFlash2 trails MTP on CPU and is installed as an alternative; runtime `5fd1bc2` deployed with the owner's four-slot unit.
+
 ## Retained operational docs
 
 * [Qwen 128K on Sigma](../intel-i5-1340p/intel-1340p-qwen-longctx-runbook.md)
@@ -50,6 +58,7 @@ The dated campaigns below are the quickest way to see what superseded what. Unda
 * [Maple local provider on Sigma](../intel-i5-1340p/maple-local-provider-runbook.md)
 * [Ornith 1.0 and 1.5 retained runbooks](../intel-i5-1340p/intel-1340p-ornith-runbook.md), [Ornith 1.5 disabled profile](../intel-i5-1340p/ornith-1.5-local-provider-runbook.md)
 * [SpaceMIT K3 build notes](../spacemit-k3/build-riscv64-spacemit.md)
+* [Qwen4 service on CIX P1](../cix-p1/qwen4-service-runbook.md)
 
 ## September serving updates
 

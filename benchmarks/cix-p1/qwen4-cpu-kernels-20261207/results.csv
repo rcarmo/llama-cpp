@@ -1,0 +1,27 @@
+series,configuration,source,build,threading,pp_tok_s,tg_tok_s,tg_depth_tok_s,notes
+short,baseline,c99bb48,native OpenMP,unbound,28.50,11.39,10.99,pp512 / tg16 x3 / tg16 at d1024
+short,commits 1-4,cdb278d,native no-OpenMP,strict 0xFC3 poll 0,36.59,12.03,11.81,
+short,commits 1-5 tiled,08345f0,native no-OpenMP,strict 0xFC3 poll 0,54.17,12.02,11.75,
+short,commits 1-5 tiled off,08345f0,native no-OpenMP,strict 0xFC3 poll 0,36.46,12.02,11.84,GGML_CPU_TILED_MM=0
+short,commits 1-5 tiled,08345f0,a720 no-OpenMP,strict 0xFC3 poll 0,54.26,12.03,11.76,
+short,commits 1-5 tiled off,08345f0,a720 no-OpenMP,strict 0xFC3 poll 0,37.58,12.02,11.82,GGML_CPU_TILED_MM=0
+short,final,08345f0,a720 OpenMP,unbound,54.01,11.76,11.54,deployed build
+long,baseline,c99bb48,native OpenMP,unbound,26.58,11.38,10.37,pp2048 / tg32 x2 / tg32 at d4096
+long,baseline F16 K/V,c99bb48,native OpenMP,unbound,23.07,11.39,10.45,rejected
+long,commits 1-2,34f6414,native OpenMP,unbound,29.89,11.79,10.76,
+long,commits 1-3,0c842d4,native OpenMP,unbound,33.51,11.76,11.20,
+long,commits 1-3 FA GQA off,0c842d4,native OpenMP,unbound,30.76,11.81,10.71,GGML_CPU_FA_Q8_GQA=0
+long,commits 1-3,0c842d4,native no-OpenMP,poll 50 unbound,33.59,12.05,11.49,
+long,commits 1-3 poll 0,0c842d4,native no-OpenMP,poll 0 unbound,33.60,6.37,0.97,threadpool stall; rejected
+pp512,commits 1-3 + private matmul,0c842d4+wip,native no-OpenMP,strict,34.39,,,before IQ4_XS and MUL_MAT_ID pairing
+pp512,commits 1-4,cdb278d,native no-OpenMP,strict,36.55,,,IQ4_XS I8MM and paired MUL_MAT_ID
+pp512,llamafile enabled,08345f0+exp,a720 no-OpenMP,strict,50.39,,,rejected
+pp512,llamafile F32/BF16 only,08345f0+exp,a720 no-OpenMP,strict,54.59,,,noise vs 54.23; not kept
+tg32,OpenMP unbound,0c842d4,native OpenMP,unbound,,11.84,,5 samples x 2 rounds
+tg32,OpenMP bound,0c842d4,native OpenMP,OMP_PROC_BIND,,11.82,,
+tg32,threadpool private matmul,0c842d4+wip,native no-OpenMP,strict,,11.89,,removed
+tg32,threadpool,0c842d4,native no-OpenMP,strict,,12.02,,not usable with MTP server
+ubatch,256,08345f0,a720 OpenMP,unbound,51.26,,,pp2048
+ubatch,512,08345f0,a720 OpenMP,unbound,51.66,,,pp2048
+ubatch,1024,08345f0,a720 OpenMP,unbound,52.72,,,pp2048; chosen
+ubatch,2048,08345f0,a720 OpenMP,unbound,52.84,,,pp2048

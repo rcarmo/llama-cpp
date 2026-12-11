@@ -380,7 +380,11 @@ static const struct ggml_type_traits_cpu type_traits_cpu[GGML_TYPE_COUNT] = {
         .from_float               = quantize_row_q5_K,
         .vec_dot                  = ggml_vec_dot_q5_K_q8_K,
         .vec_dot_type             = GGML_TYPE_Q8_K,
+#if defined (__ARM_FEATURE_MATMUL_INT8)
+        .nrows                    = 2,
+#else
         .nrows                    = 1,
+#endif
     },
     [GGML_TYPE_Q6_K] = {
         .from_float               = quantize_row_q6_K,
@@ -445,7 +449,11 @@ static const struct ggml_type_traits_cpu type_traits_cpu[GGML_TYPE_COUNT] = {
         .from_float               = quantize_row_iq4_xs,
         .vec_dot                  = ggml_vec_dot_iq4_xs_q8_K,
         .vec_dot_type             = GGML_TYPE_Q8_K,
+#if defined (__ARM_FEATURE_MATMUL_INT8)
+        .nrows                    = 2,
+#else
         .nrows                    = 1,
+#endif
     },
     [GGML_TYPE_Q8_K] = {
         .from_float               = quantize_row_q8_K,
@@ -1791,7 +1799,8 @@ UseGgmlGemm2:;
 
         // these checks are needed to avoid crossing dim1 boundaries
         // can be optimized, but the logic would become more complicated, so keeping it like this for simplicity
-        if ((nr0 % 2 != 0) || (ne11 % 2 != 0) || ((ir0_end - ir0_start) % 2 != 0) || ((ir1_end - ir1_start) % 2 != 0)) {
+        // the reference path uses single-row dots, so tests check the multi-row kernels against them
+        if (params->use_ref || (nr0 % 2 != 0) || (ne11 % 2 != 0) || ((ir0_end - ir0_start) % 2 != 0) || ((ir1_end - ir1_start) % 2 != 0)) {
             num_rows_per_vec_dot = 1;
         }
         ggml_compute_forward_mul_mat_one_chunk(params, dst, src0->type, num_rows_per_vec_dot, ir0_start, ir0_end, ir1_start, ir1_end);
@@ -1827,7 +1836,8 @@ static void ggml_compute_forward_mul_mat_id_one_chunk(
     const struct mmid_row_mapping * matrix_rows,
     const size_t row_size,
     const bool src1_cont,
-    const void * wdata) {
+    const void * wdata,
+    const bool use_ref) {
 
     GGML_TENSOR_BINARY_OP_LOCALS
 
@@ -1842,9 +1852,47 @@ static void ggml_compute_forward_mul_mat_id_one_chunk(
 
     float tmp[16];
 
+    // 2x2 kernels: pair two tokens of this expert; their src1 rows are not adjacent, so pass the distance as the stride
+    const bool mm_pair = !use_ref && !use_f32 && type_traits_cpu[type].nrows == 2;
+
     for (int64_t iir1 = ir1_start; iir1 < ir1_end; iir1 += blck_1) {
         for (int64_t iir0 = ir0_start; iir0 < ir0_end; iir0 += blck_0) {
-            for (int64_t ir1 = iir1; ir1 < iir1 + blck_1 && ir1 < ir1_end; ++ir1) {
+            int64_t ir1 = iir1;
+            if (mm_pair) {
+                float tmp2[32];
+                for (; ir1 + 1 < iir1 + blck_1 && ir1 + 1 < ir1_end; ir1 += 2) {
+                    const char * col[2];
+                    float      * out[2];
+                    for (int c = 0; c < 2; ++c) {
+                        const struct mmid_row_mapping rm = MMID_MATRIX_ROW(cur_a, ir1 + c);
+                        const int64_t r11 = rm.i1 % ne11;
+                        const int64_t r12 = rm.i2;
+                        col[c] = (const char *) wdata + (src1_cont || src1->type != vec_dot_type
+                            ? (r11 + r12*ne11)*row_size
+                            : (r11*nb11 + r12*nb12));
+                        out[c] = (float *) ((char *) dst->data + (rm.i1*nb1 + rm.i2*nb2));
+                    }
+                    if (col[1] < col[0]) {
+                        const char * tc = col[0]; col[0] = col[1]; col[1] = tc;
+                        float      * to = out[0]; out[0] = out[1]; out[1] = to;
+                    }
+                    const size_t by = (size_t) (col[1] - col[0]);
+
+                    int64_t ir0 = iir0;
+                    for (; ir0 + 1 < iir0 + blck_0 && ir0 + 1 < ir0_end; ir0 += 2) {
+                        vec_dot(ne00, &tmp2[ir0 - iir0], 16, src0_cur + ir0*nb01, nb01, col[0], by, 2);
+                    }
+                    for (; ir0 < iir0 + blck_0 && ir0 < ir0_end; ++ir0) {
+                        vec_dot(ne00, &tmp2[ir0 - iir0],      0, src0_cur + ir0*nb01, 0, col[0], 0, 1);
+                        vec_dot(ne00, &tmp2[ir0 - iir0 + 16], 0, src0_cur + ir0*nb01, 0, col[1], 0, 1);
+                    }
+
+                    const int64_t n0 = MIN(iir0 + blck_0, ir0_end) - iir0;
+                    memcpy(&out[0][iir0], tmp2,      n0*sizeof(float));
+                    memcpy(&out[1][iir0], tmp2 + 16, n0*sizeof(float));
+                }
+            }
+            for (; ir1 < iir1 + blck_1 && ir1 < ir1_end; ++ir1) {
                 const int64_t _i12 = ir1; // logical row index for this expert
 
                 struct mmid_row_mapping row_mapping = MMID_MATRIX_ROW(cur_a, _i12);
@@ -2069,7 +2117,7 @@ static void ggml_compute_forward_mul_mat_id(
             ggml_compute_forward_mul_mat_id_one_chunk(
                 dst, src0, src1, ids, cur_a,
                 ir0_start, ir0_end, ir1_start, ir1_end,
-                src0_cur, matrix_rows, row_size, src1_cont, wdata
+                src0_cur, matrix_rows, row_size, src1_cont, wdata, params->use_ref
             );
 
             if (nth >= nchunk0 * nchunk1) {

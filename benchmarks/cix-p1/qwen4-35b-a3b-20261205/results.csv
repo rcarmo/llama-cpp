@@ -1,0 +1,33 @@
+series,configuration,description,samples,decode_tok_s,median_decode_tok_s,prompt_tok_s,draft_acceptance,status,raw
+live-96-token,baseline-mtp1-pcores,Repack enabled; MTP depth 1; 8 A720 workers; Q8 K/V; batch 2048/512,3,9.232 9.145 9.261,9.232,,38/56 38/56 38/56,selected baseline,"candidate-1.json,candidate-2.json,candidate-3.json"
+live-96-token,mtp3-pcores,Repack enabled; MTP depth 3,3,7.173 7.275 6.843,7.173,,44/149 45/146 45/146,rejected,"mtp3-1.json,mtp3-2.json,mtp3-3.json"
+live-96-token,target-only-pcores,Repack enabled; no speculation,3,9.181 9.213 9.179,9.181,,0/0 0/0 0/0,reference,"none-1.json,none-2.json,none-3.json"
+live-96-token,target-only-12-threads,Repack enabled; no speculation; all 12 cores,2,4.055 3.126,3.590,,0/0 0/0,rejected,"t12-1.json,t12-2.json,t12-3.json"
+live-96-token,gdn-direct-state,Repack enabled; MTP depth 1; GGML_CPU_GDN_DIRECT_STATE=1,3,8.077 7.104 7.214,7.214,,38/56 38/56 38/56,rejected,"direct-1.json,direct-2.json,direct-3.json"
+live-96-token,kleidiai-mtp1,KleidiAI build; MTP depth 1,3,4.002 6.140 6.202,6.140,,0/94 0/94 0/94,rejected,"kleidiai-1.json,kleidiai-2.json,kleidiai-3.json"
+live-96-token,kleidiai-target-only,KleidiAI build; no speculation,3,9.160 9.283 9.195,9.195,,0/0 0/0 0/0,rejected,"k-none-1.json,k-none-2.json,k-none-3.json"
+live-96-token,sve128-direct-kernels-first,First 3-sample check after the selector change,3,11.155 11.178 11.170,11.170,,42/52 42/52 42/52,applied,"optimized-1.json,optimized-2.json,optimized-3.json"
+live-96-token,sve128-direct-kernels,128-bit SVE selector uses direct kernels; MTP depth 1,3,11.167 11.223 11.223,11.223,,42/52 42/52 42/52,applied,"final-optimized-1.json,final-optimized-2.json,final-optimized-3.json"
+live-96-token,bf16-neon,Direct kernels plus AArch64 NEON BF16 dot; MTP depth 1,3,12.016 12.095 12.098,12.095,,42/52 42/52 42/52,applied,"neon-bf16-live-1.json,neon-bf16-live-2.json,neon-bf16-live-3.json"
+live-96-token,bf16-neon-poll0,As above plus --poll 0,3,11.052 12.113 12.084,12.084,,42/52 42/52 42/52,applied,"poll0-live-1.json,poll0-live-2.json,poll0-live-3.json"
+live-96-token,bf16-neon-verified-shard-rerun,"Final source, first post-reverification series; binary used the rejected 16-wide BF16 unroll",3,11.799 12.031 11.973,11.973,,41/54 42/53 42/53,final,"final-q4-valid-1.json,final-q4-valid-2.json,final-q4-valid-3.json"
+live-96-token,bf16-neon-verified-shard,Final source after second shard re-download,3,12.078 12.103 12.103,12.103,,42/52 42/52 42/52,final,"simple-bf16-valid-1.json,simple-bf16-valid-2.json,simple-bf16-valid-3.json"
+live-96-token,q2-k-xl-mtp1,UD-Q2_K_XL target; direct kernels plus BF16 NEON; MTP depth 1; binary used the rejected 16-wide BF16 unroll,3,10.760 10.563 10.553,10.563,,42/52 41/53 41/53,rejected,"q2-live-1.json,q2-live-2.json,q2-live-3.json"
+live-96-token,post-commit,"Committed source 37f8eda, restarted live service",3,12.097 12.157 12.141,12.141,,42/52 42/52 42/52,final,"post-commit-1.json,post-commit-2.json,post-commit-3.json"
+llama-bench,profiled-baseline,"Repack enabled, perf+profiler overhead, 1 sample",1,8.550,8.550,33.142,,baseline,qwen4-bench.json
+llama-bench,repack-on,"Before selector change, --repack 1",2,4.746 5.144,4.945,33.550,,baseline,repack-1.json
+llama-bench,repack-off,"Before selector change, --repack 0",2,9.259 9.355,9.307,27.551,,evidence,repack-0.json
+llama-bench,sve128-selector,"Selector change, 3 samples",3,9.341 9.331 9.337,9.337,27.566,,applied,repack-sve128.json
+llama-bench,neon-q8-rewrite,Selector plus NEON Q8 dot rewrite,3,5.037 4.961 8.268,5.037,20.972,,rejected,neon-q8.json
+llama-bench,bf16-neon,Selector plus BF16 NEON,3,9.947 9.935 9.937,9.937,33.292,,applied,neon-bf16.json
+llama-bench,bf16-neon-unrolled16,16-wide BF16 unroll (decode only),3,9.870 9.894 9.893,9.893,,,rejected,neon-unroll.json
+llama-bench,a720-tuned-build,"-mtune=cortex-a720, explicit armv9 flags, CPU only",3,9.942 9.925 9.947,9.942,33.285,,rejected,a720-bench.json
+llama-bench,flash-attn-on,Flash attention forced on; binary used the rejected 16-wide BF16 unroll,2,9.894 9.916,9.905,33.259,,neutral,fa-on.json
+llama-bench,f16-kv,F16 K/V instead of Q8_0; binary used the rejected 16-wide BF16 unroll,2,9.941 9.922,9.932,32.615,,neutral,kv-f16.json
+llama-bench,q2-k-xl,UD-Q2_K_XL target model; binary used the rejected 16-wide BF16 unroll,3,10.272 10.265 10.289,10.272,21.761,,rejected,q2-bench.json
+llama-bench,bf16-q8-indexer-requant,PLE/indexer BF16 tensors requantized to Q8_0,3,7.456 7.722 7.539,7.539,33.716,,rejected,q8-indexer-bench.json
+llama-bench,final-profiled,"Final source with perf+profiler overhead, 1 sample",1,9.567,9.567,33.201,,final profile,final-bench.json
+llama-bench,load-mmap,"Load mode mmap, decode only",2,9.925 9.930,9.927,,,neutral,load-mmap.json
+llama-bench,load-mlock,"Load mode mlock, decode only",2,9.969 9.979,9.974,,,neutral,load-mlock.json
+llama-bench,load-mmap+mlock,"Load mode mmap+mlock, decode only",2,9.927 9.931,9.929,,,neutral,load-mmap+mlock.json
+llama-bench,load-none,"Load mode none, decode only",2,9.965 9.975,9.970,,,neutral,load-none.json

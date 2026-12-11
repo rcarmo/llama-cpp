@@ -1,0 +1,7 @@
+# reproduce/kernel-error.c, final build, 8 threads, optimized path vs CPU reference path
+MUL_MAT q5_K 2048x1024 n=2               max_abs=1.144e-05 max_abs/max_ref=2.129e-07 nmse=1.771e-14
+MUL_MAT q5_K 2048x1024 n=64              max_abs=1.526e-05 max_abs/max_ref=2.420e-07 nmse=1.962e-14
+MUL_MAT iq4_xs 2048x1024 n=2             max_abs=7.629e-06 max_abs/max_ref=1.440e-07 nmse=4.683e-15
+MUL_MAT iq4_xs 2048x1024 n=64            max_abs=7.629e-06 max_abs/max_ref=1.091e-07 nmse=6.523e-15
+FLASH_ATTN q8_0 kv=2048 nq=1             max_abs=2.682e-07 max_abs/max_ref=1.889e-06 nmse=1.142e-12
+FLASH_ATTN q8_0 kv=2048 nq=64            max_abs=2.831e-07 max_abs/max_ref=1.483e-06 nmse=5.594e-13

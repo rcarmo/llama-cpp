@@ -19,7 +19,7 @@ void ggml_vec_dot_f32(int n, float * GGML_RESTRICT s, size_t bs, const float * G
     float sumf = 0.0f;
 
     #if defined(__ARM_FEATURE_SVE)
-        const int sve_register_length = ggml_cpu_get_sve_cnt() * 8;
+        const int sve_register_length = (int) svcntb() * 8;
         const int ggml_f32_epr = sve_register_length / 32;//8;//svcntw(); // SVE128:4, SVE256:8, SVE512:16
         const int ggml_f32_step = 8 * ggml_f32_epr; // choose 8 SVE registers
 
@@ -235,6 +235,21 @@ void ggml_vec_dot_bf16(int n, float * GGML_RESTRICT s, size_t bs, ggml_bf16_t * 
     vl = __riscv_vsetvlmax_e32m4();
     vfloat32m1_t redsum = __riscv_vfredusum_vs_f32m4_f32m1(vsum0, __riscv_vfmv_v_f_f32m1(0.0f, 1), vl);
     sumf += __riscv_vfmv_f_s_f32m1_f32(redsum);
+
+#elif defined(__aarch64__)
+    float32x4_t c1 = vdupq_n_f32(0.0f);
+    float32x4_t c2 = vdupq_n_f32(0.0f);
+    for (; i + 8 <= n; i += 8) {
+        const uint16x8_t vx = vld1q_u16((const uint16_t *) (x + i));
+        const uint16x8_t vy = vld1q_u16((const uint16_t *) (y + i));
+        const float32x4_t xf0 = vreinterpretq_f32_u32(vshll_n_u16(vget_low_u16(vx), 16));
+        const float32x4_t xf1 = vreinterpretq_f32_u32(vshll_n_u16(vget_high_u16(vx), 16));
+        const float32x4_t yf0 = vreinterpretq_f32_u32(vshll_n_u16(vget_low_u16(vy), 16));
+        const float32x4_t yf1 = vreinterpretq_f32_u32(vshll_n_u16(vget_high_u16(vy), 16));
+        c1 = vfmaq_f32(c1, xf0, yf0);
+        c2 = vfmaq_f32(c2, xf1, yf1);
+    }
+    sumf += (ggml_float) vaddvq_f32(vaddq_f32(c1, c2));
 
 #elif defined(__POWER9_VECTOR__) || defined(__VXE__) || defined(__VXE2__)
     const int np = (n & ~(GGML_BF16_STEP - 1));

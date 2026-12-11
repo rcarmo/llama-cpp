@@ -14,6 +14,7 @@ This index is for the local fork's benchmark evidence, not for upstream benchmar
 * [SpaceMIT K3](k3/README.md)
 * [LattePanda Sigma / Intel Core i5-1340P](intel-1340p/README.md) -- current ThinkingCap operations, five-model comparison, and retained Gemma, Huihui, Bonsai, Qwen, Ornith, Maple and Intel Xe evidence.
 * [RTX 3060 12 GB](rtx3060/README.md)
+* [CIX P1 / Minisforum MS-R1](cix-p1/README.md) -- [Qwen4-35B-A3B CPU optimization, 5 December 2026](cix-p1/qwen4-35b-a3b-20261205/README.md).
 
 ## Cross-links back into docs
 
