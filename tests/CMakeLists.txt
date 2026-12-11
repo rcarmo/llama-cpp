@@ -474,6 +474,7 @@ if (NOT GGML_BACKEND_DL AND GGML_CPU)
     target_include_directories(test-x86-quant-dot PRIVATE ${PROJECT_SOURCE_DIR}/ggml/src ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cpu)
     llama_build_and_test(test-ngram-cache.cpp)
     llama_build_and_test(test-ngram-cache-lifecycle.cpp)
+    llama_build_and_test(test-ngram-adaptive.cpp)
 endif()
 
 # libmtmd

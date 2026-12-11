@@ -403,6 +403,7 @@ struct common_params_speculative {
 
     common_params_speculative_ngram_mod ngram_mod;
     common_params_speculative_ngram_map ngram_simple;
+    bool ngram_simple_adaptive = false;
     common_params_speculative_ngram_map ngram_map_k;
     common_params_speculative_ngram_map ngram_map_k4v;
 

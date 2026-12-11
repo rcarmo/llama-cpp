@@ -22,6 +22,7 @@
 #include "log.h"
 #include "sampling.h"
 #include "speculative.h"
+#include "ngram-adaptive.h"
 #include "mtmd.h"
 #include "mtmd-helper.h"
 #include "base64.hpp"
@@ -319,6 +320,7 @@ struct server_slot {
     std::vector<int32_t> spec_i_batch;
     common_prompt_checkpoint spec_ckpt;
     bool spec_is_replay = false;
+    common_ngram_verification spec_verification;
     std::mt19937 spec_synth_rng;
 
     // TODO: move members that belong to the task (such as `generated`, `has_new_line`) to task_results_state
@@ -449,6 +451,7 @@ struct server_slot {
         SLT_DBG(*this, "%s", "\n");
 
         spec_is_replay = false;
+        spec_verification = {};
 
         last_nl_pos    = 0;
         generated      = {};
@@ -3930,6 +3933,9 @@ private:
                             /* .seed     = */ slot.task->params.sampling.seed,
                         };
 
+                        if (params_base.speculative.ngram_simple_adaptive) {
+                            slot.spec_verification = {0, 0, ggml_time_us()};
+                        }
                         drafting.push_back(&slot);
                     }
                 }
@@ -4987,6 +4993,9 @@ private:
 
                 GGML_ASSERT(accepted.size() >= 1);
 
+                if (slot.spec_verification.start_us) {
+                    slot.spec_verification.record(n_draft, accepted.size() - 1);
+                }
                 const uint32_t n_rollback = slot.spec_draft.size() + 1 - accepted.size();
                 if (mtp_profile) {
                     const size_t accepted_raw = accepted.size() - 1;
@@ -5076,6 +5085,12 @@ private:
             const bool profile_trim = getenv("GGML_SPECULATIVE_PROFILE") != nullptr;
             const int64_t trim_start_us = profile_trim ? ggml_time_us() : 0;
             slot.mem.seq_rm(slot.id, slot.prompt.tokens.pos_next(), -1);
+            const auto verification = slot.spec_verification;
+            if (verification.offered) {
+                common_speculative_observe(spec.get(), slot.id, verification.offered,
+                        verification.committed(n_accepted), ggml_time_us() - verification.start_us);
+                slot.spec_verification = {};
+            }
             if (profile_trim) {
                 SRV_INF("GGML_SPECULATIVE_PROFILE phase=rollback_trim slot=%d task=%d discarded=%zu us=%lld\n",
                         slot.id, slot.task->id, n_draft + 1 - ids.size(), (long long) (ggml_time_us() - trim_start_us));

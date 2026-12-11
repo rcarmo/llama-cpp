@@ -5,6 +5,7 @@
 #include "ggml-cpp.h"
 #include "llama.h"
 #include "log.h"
+#include "ngram-adaptive.h"
 #include "ngram-cache.h"
 #include "ngram-map.h"
 #include "ngram-mod.h"
@@ -211,6 +212,8 @@ struct common_speculative_impl {
     virtual void draft(common_speculative_draft_params_vec & dparams) = 0;
 
     virtual void accept(llama_seq_id seq_id, uint16_t n_accepted, bool is_other) = 0;
+
+    virtual void observe(llama_seq_id, int, int, int64_t) {}
 
     virtual bool can_handoff_contexts(llama_context *, llama_context *, llama_context *, llama_context *) const { return false; }
     virtual void handoff_contexts(llama_context *, llama_context *) noexcept {}
@@ -2524,20 +2527,25 @@ struct common_speculative_impl_ngram_simple : public common_speculative_impl {
     // shared across all sequences
     common_ngram_simple_config config;
 
+    std::vector<common_ngram_adaptive> adaptive;
+
     common_speculative_impl_ngram_simple(
             const common_params_speculative & params, uint32_t n_seq,
             common_ngram_simple_config config)
         : common_speculative_impl(COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE, n_seq, params.ngram_simple.size_m)
         , params(params.ngram_simple)
         , config(config)
+        , adaptive(params.ngram_simple_adaptive ? n_seq : 0)
     {
         SPC_TRC("%s", "adding speculative implementation 'ngram-simple'\n");
         SPC_TRC("- size_n=%d, size_m=%d, min_hits=%d\n",
                 this->params.size_n, this->params.size_m, this->params.min_hits);
     }
 
-    void begin(llama_seq_id /*seq_id*/, const llama_tokens & /*prompt*/) override {
-        // noop
+    void begin(llama_seq_id seq_id, const llama_tokens & /*prompt*/) override {
+        if (!adaptive.empty()) {
+            adaptive[seq_id] = {};
+        }
     }
 
     bool process(const common_batch & /*batch*/) override {
@@ -2554,7 +2562,27 @@ struct common_speculative_impl_ngram_simple : public common_speculative_impl {
                 continue;
             }
 
-            *dp.result = common_ngram_simple_draft(config, *dp.prompt, dp.id_last);
+            auto cfg = config;
+            if (!adaptive.empty()) {
+                auto & policy = adaptive[seq_id];
+                const int remaining = dp.n_max < 0 ? config.size_mgram : dp.n_max;
+                const int width = policy.limit(config.size_mgram, remaining);
+                if (width < config.size_ngram) {
+                    policy.miss();
+                    continue;
+                }
+                cfg.size_mgram = width;
+            }
+            *dp.result = common_ngram_simple_draft(cfg, *dp.prompt, dp.id_last);
+            if (!adaptive.empty() && dp.result->empty()) {
+                adaptive[seq_id].miss();
+            }
+        }
+    }
+
+    void observe(llama_seq_id seq_id, int offered, int accepted, int64_t elapsed_us) override {
+        if (!adaptive.empty()) {
+            adaptive[seq_id].observe(offered, accepted, elapsed_us);
         }
     }
 
@@ -3831,6 +3859,12 @@ void common_speculative_accept(common_speculative * spec, llama_seq_id seq_id, u
         if (impl_other.get() != impl) {
             impl_other->accept(seq_id, n_accepted, true);
         }
+    }
+}
+
+void common_speculative_observe(common_speculative * spec, llama_seq_id seq_id, int offered, int accepted, int64_t elapsed_us) {
+    if (auto * impl = spec->impl_last[seq_id]) {
+        impl->observe(seq_id, offered, accepted, elapsed_us);
     }
 }
 
