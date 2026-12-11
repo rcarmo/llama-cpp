@@ -320,7 +320,7 @@ bool ggml_cuda_op_fwht_signed(ggml_backend_cuda_context & ctx, const ggml_tensor
     if (!ggml_is_contiguous(src) || !ggml_is_contiguous(dst) || !ggml_is_contiguous(signs) ||
         signs->type != GGML_TYPE_F32 || dst->type != GGML_TYPE_F32 || signs->ne[0] % n != 0) return false;
     const int64_t rows = ggml_nelements(src) / n;
-    const dim3 block_dims(ggml_cuda_get_physical_warp_size(), 4, 1);
+    const dim3 block_dims(ggml_cuda_info().devices[ctx.device].warp_size, 4, 1);
     const dim3 grid_dims((rows + 3) / 4, 1, 1);
     const ggml_cuda_kernel_launch_params params(grid_dims, block_dims, 0, ctx.stream());
     const float scale = 1 / sqrtf(n);

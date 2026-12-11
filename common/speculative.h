@@ -97,6 +97,9 @@ void common_speculative_draft(common_speculative * spec);
 // informs the speculative context that n_accepted tokens were accepted by the target model
 void common_speculative_accept(common_speculative * spec, llama_seq_id, uint16_t n_accepted);
 
+// Feedback from the original draft, after the server commits any checkpoint replay.
+void common_speculative_observe(common_speculative * spec, llama_seq_id, int offered, int accepted, int64_t elapsed_us);
+
 // Move a strict Qwen target+MTP pair and rebind the MTP controller atomically at the API level.
 bool common_speculative_handoff_cpu(
         common_speculative * spec,
