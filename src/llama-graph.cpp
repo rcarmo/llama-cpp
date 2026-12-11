@@ -2620,9 +2620,11 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
 
     // Use profile-driven hot/cold packs for decode; prompt batches favor the regular path.
     const uint32_t n_expert_used_il = hparams.n_expert_used(il);
+    const auto unscaled = [&](const ggml_tensor * w) {
+        return !w || (!get_weight_scale(w) && !get_input_scale(w));
+    };
     const bool use_moe_packs = n_tokens <= 8 && expert_cache && expert_cache->moe_map_hot &&
-        !get_weight_scale(up_exps) && !get_weight_scale(gate_exps) && !get_weight_scale(down_exps) && !get_weight_scale(gate_up_exps) &&
-        !get_input_scale(up_exps) && !get_input_scale(gate_exps) && !get_input_scale(down_exps) && !get_input_scale(gate_up_exps) &&
+        unscaled(up_exps) && unscaled(gate_exps) && unscaled(down_exps) && unscaled(gate_up_exps) &&
         !up_exps_b && !gate_exps_b &&
         !down_exps_b && !gate_up_exps_b && !post_exp_norm && type_op == LLM_FFN_SILU &&
         (gate_exps || gate_up_exps) && !weight_before_ffn && hparams.swiglu_clamp_exp[il] <= 1e-6f;
