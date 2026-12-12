@@ -893,6 +893,8 @@ struct vk_device_struct {
     vk_pipeline pipeline_iq2_q8_k_routed;
     vk_pipeline pipeline_iq3_q8_k_routed;
     vk_pipeline pipeline_iq2xs_q8_k_routed;
+    vk_pipeline pipeline_iq1m_q8_k_routed;
+    vk_pipeline pipeline_iq2s_q8_k_routed;
 
     vk_pipeline pipeline_dequant[GGML_TYPE_COUNT];
     vk_pipeline pipeline_dequant_transpose[GGML_TYPE_COUNT]; // fused dequant+transpose for FA quant-KV

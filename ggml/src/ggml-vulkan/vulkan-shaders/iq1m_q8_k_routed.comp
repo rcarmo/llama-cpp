@@ -1,0 +1,56 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#define DATA_A_IQ1_M 1
+#include "types.glsl"
+layout(local_size_x=32) in;
+layout(binding=0,std430) readonly buffer W { uint16_t weights[]; };
+layout(binding=1,std430) readonly buffer X { uint acts[]; };
+layout(binding=2,std430) readonly buffer I { int ids[]; };
+layout(binding=3,std430) writeonly buffer Y { float output_values[]; };
+layout(push_constant) uniform Params { uint tokens; uint id_stride; uint id_offset; uint tiled_min_rows; uint width; uint slabs; uint rows_per_token; } p;
+uint weight_byte(uint base, uint i) { return (uint(weights[base+i/2u])>>(8u*(i%2u)))&255u; }
+void main() {
+    uint m=gl_GlobalInvocationID.x, r=gl_GlobalInvocationID.y;
+    int expert=ids[p.id_offset+(r/8u)*p.id_stride+(r%8u)];
+    if (expert<0 || expert>=256) { output_values[r*p.width+m]=0.0; return; }
+    uint id=uint(expert), count=acts[p.tokens*p.rows_per_token*p.slabs*65u+id];
+    bool tiled=count>=p.tiled_min_rows;
+    precise float accum=0.0;
+    precise float deltas[8]=float[8](0,0,0,0,0,0,0,0);
+    precise float lanes[8]=float[8](0,0,0,0,0,0,0,0);
+    for(uint k=0;k<p.slabs;++k) {
+        uint w=((id*p.width+m)*p.slabs+k)*28u, x=((r/8u*p.rows_per_token+r%8u%p.rows_per_token)*p.slabs+k)*65u;
+        uint sc_words[4]=uint[4](uint(weights[w+24u]),uint(weights[w+25u]),uint(weights[w+26u]),uint(weights[w+27u]));
+        uint half_scale=(sc_words[0]>>12u)|((sc_words[1]>>8u)&0xf0u)|((sc_words[2]>>4u)&0xf00u)|(sc_words[3]&0xf000u);
+        float dw=unpackHalf2x16(half_scale).x, dx=uintBitsToFloat(acts[x]);
+        int lane[8]=int[8](0,0,0,0,0,0,0,0), delta_lane[8]=int[8](0,0,0,0,0,0,0,0);
+        for(uint s=0u;s<8u;++s)for(uint g=0u;g<4u;++g){
+            uint high=weight_byte(w,32u+s*2u+g/2u)>>(4u*(g%2u));
+            uint code=weight_byte(w,s*4u+g)|((high&7u)<<8u);
+            uint q=(iq_grid[IQ1S_GRID_OFFSET/4u+code/2u]>>(16u*(code%2u)))&65535u;
+            int delta=(high&8u)!=0u?-1:1;
+            int scale=int(2u*((sc_words[s/2u]>>(6u*(s%2u)+3u*(g/2u)))&7u)+1u);
+            for(uint h=0u;h<2u;++h){
+                uint act=acts[x+1u+s*8u+g*2u+h];
+                for(uint j=0u;j<4u;++j){
+                    int act_byte=bitfieldExtract(int(act),int(8u*j),8);
+                    lane[g*2u+h]+=scale*bitfieldExtract(int(q),int(8u*h+2u*j),2)*act_byte;
+                    delta_lane[g*2u+h]+=scale*delta*act_byte;
+                }
+            }
+        }
+        if(tiled){
+            int sum=0;for(uint j=0u;j<8u;++j)sum+=8*lane[j]+delta_lane[j];
+            precise float v=(dw*0.125)*float(sum); accum=fma(v,dx,accum);
+        } else {
+            precise float d=dw*dx;
+            for(uint j=0u;j<8u;++j){lanes[j]=fma(d,float(lane[j]),lanes[j]);deltas[j]=fma(d,float(delta_lane[j]),deltas[j]);}
+        }
+    }
+    precise float a=lanes[0]+lanes[4], b=lanes[1]+lanes[5], c=lanes[2]+lanes[6], d=lanes[3]+lanes[7];
+    precise float da=deltas[0]+deltas[4], db=deltas[1]+deltas[5], dc=deltas[2]+deltas[6], dd=deltas[3]+deltas[7];
+    precise float result=fma(0.125,(da+dc)+(db+dd),(a+c)+(b+d));
+    output_values[r*p.width+m]=tiled?accum:result;
+}

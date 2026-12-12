@@ -3916,6 +3916,10 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
             "main", 4, 4*sizeof(uint32_t), {32, 1, 1}, {}, 1);
         ggml_vk_create_pipeline(device, device->pipeline_iq2xs_q8_k_routed, "iq2xs_q8_k_routed", iq2xs_q8_k_routed_len, iq2xs_q8_k_routed_data,
             "main", 4, 7*sizeof(uint32_t), {32, 1, 1}, {}, 1);
+        ggml_vk_create_pipeline(device, device->pipeline_iq1m_q8_k_routed, "iq1m_q8_k_routed", iq1m_q8_k_routed_len, iq1m_q8_k_routed_data,
+            "main", 4, 7*sizeof(uint32_t), {32, 1, 1}, {}, 1);
+        ggml_vk_create_pipeline(device, device->pipeline_iq2s_q8_k_routed, "iq2s_q8_k_routed", iq2s_q8_k_routed_len, iq2s_q8_k_routed_data,
+            "main", 4, 7*sizeof(uint32_t), {32, 1, 1}, {}, 1);
     }
 
     if (device->iq_routed_q8_k) {
@@ -9417,7 +9421,9 @@ static bool ggml_vk_try_iq_x86_order(ggml_backend_vk_context * ctx, vk_context &
     const bool iq2 = w->type == GGML_TYPE_IQ2_XXS && broadcast;
     const bool iq3 = w->type == GGML_TYPE_IQ3_S && per_route;
     const bool iq2xs = w->type == GGML_TYPE_IQ2_XS && (broadcast || per_route);
-    if ((!iq2 && !iq3 && !iq2xs) || w->ne[2] != 256 ||
+    const bool iq1m = w->type == GGML_TYPE_IQ1_M && broadcast;
+    const bool iq2s = w->type == GGML_TYPE_IQ2_S && per_route;
+    if ((!iq2 && !iq3 && !iq2xs && !iq1m && !iq2s) || w->ne[2] != 256 ||
         x->type != GGML_TYPE_F32 || ids->ne[0] != 8 || ids->ne[1] < 32 || ids->ne[1] > 512 ||
         !ggml_is_contiguous(w) || !ggml_is_contiguous(x) || !ggml_is_contiguous(dst) || ids->nb[0] != sizeof(int32_t) ||
         dst->src[3] || dst->src[4] || ggml_prec_get_acc(dst) != GGML_PREC_UNDEFINED ||
@@ -9442,7 +9448,8 @@ static bool ggml_vk_try_iq_x86_order(ggml_backend_vk_context * ctx, vk_context &
     }
     auto & prep = ctx->device->pipeline_iq2_q8_k_prep;
     auto & dot = iq2 ? ctx->device->pipeline_iq2_q8_k_routed : iq3 ? ctx->device->pipeline_iq3_q8_k_routed
-                                                                  : ctx->device->pipeline_iq2xs_q8_k_routed;
+                               : iq2xs ? ctx->device->pipeline_iq2xs_q8_k_routed : iq1m ? ctx->device->pipeline_iq1m_q8_k_routed
+                               : ctx->device->pipeline_iq2s_q8_k_routed;
     ggml_pipeline_request_descriptor_sets(ctx, prep, 1);
     ggml_pipeline_request_descriptor_sets(ctx, dot, 1);
     const uint32_t stride = ids->nb[1]/sizeof(int32_t);
@@ -9453,7 +9460,7 @@ static bool ggml_vk_try_iq_x86_order(ggml_backend_vk_context * ctx, vk_context &
         std::array<uint32_t, 4>{tokens, stride, offset, blocks_per_token}, {tokens*blocks_per_token+4, 1, 1});
     ggml_vk_sync_buffers(ctx, subctx);
     const uint32_t width = w->ne[1];
-    if (iq2xs) {
+    if (iq2xs || iq1m || iq2s) {
         ggml_vk_dispatch_pipeline(ctx, subctx, dot, {wb, packed, ib, db},
             std::array<uint32_t, 7>{tokens, stride, offset, 8, width, uint32_t(x->ne[0]/256), uint32_t(x->ne[1])}, {width, tokens*8, 1});
     } else {
