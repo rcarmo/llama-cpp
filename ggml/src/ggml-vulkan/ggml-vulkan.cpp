@@ -5929,7 +5929,7 @@ vk_device ggml_vk_get_device(size_t idx) {
 
 #if defined(__x86_64__) || defined(_M_X64)
         const char * iq2_x86_order = getenv("GGML_VK_IQ2_X86_ORDER");
-        device->iq2_x86_order = device->iq_routed_q8_k && device->fp16 && iq2_x86_order && strcmp(iq2_x86_order, "1") == 0;
+        device->iq2_x86_order = device->iq_routed_q8_k && device->fp16 && device->shader_int64 && iq2_x86_order && strcmp(iq2_x86_order, "1") == 0;
 #endif
 
         ggml_vk_load_shaders(device);
