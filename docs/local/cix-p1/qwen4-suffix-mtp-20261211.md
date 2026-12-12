@@ -23,6 +23,19 @@ An isolated ranked run retrieved a key from an 18,845-token prompt and returned 
 
 See the [service runbook](qwen4-service-runbook.md#roll-back) for the exact previous cap-127 drop-in. The [unranked profile](qwen4-suffix-mtp-adaptive-wide127.args) remains the comparison and rollback configuration.
 
+### Speed against llama.cpp without suffix lookup
+
+The production policy decoded a warm, copy-heavy JSON edit **47.0% faster than target-only llama.cpp and 26.3% faster than MTP alone** in a matched CIX check on 12 December 2026. All three arms used the installed ranked bundle, so this measures drafting policy on the same tuned fork. It is not a comparison with an unmodified upstream build, and the gain does not include prefill.
+
+| Pooled decode tok/s, first token excluded | No speculation | MTP1 only | Ranked suffix + MTP1 |
+|---|---:|---:|---:|
+| Nine-record JSON edit, one field changed | 8.92 | 10.38 | 13.11 |
+| Low-overlap arithmetic JSON | 9.00 | 10.26 | 10.24 |
+
+The arms ran in order none/MTP1/ranked, then ranked/MTP1/none. All used one 8K slot on CIX cores 2-5, the deployed Qwen4 UD-IQ4_XS weights, Q8_0 KV, Pi-LoRA at scale 1, and greedy sampling. The target-only arm used `--spec-type none` with no draft model; MTP1 used `--spec-type draft-mtp` with the deployed Q8_0 head and a one-token draft. Ranking used the live flags above. All 12 JSON checks passed, and the 346 native token IDs on each copy matched across all six runs. Every timed call reused all but four prompt tokens. Peak temperature was 50 C and minimum available RAM was 52,602,500 KiB. Production stayed idle, and process CPU sampling found no competing inference or benchmark job.
+
+The low-overlap result is essentially flat versus MTP1. It generated 26 tokens without speculation and 34 with MTP1, with equivalent JSON, so its higher per-token rate versus target-only did not make that request faster: decode took about 3.22 s with ranking versus 2.78 s without speculation. Use the copy result as a workload-specific estimate, alongside the concurrent mix and short-edit results above. No single speedup applies to all traffic.
+
 ## Opt-in 127-token ceiling
 
 The [wide profile](qwen4-suffix-mtp-adaptive-wide127.args) adds 63- and 127-token rungs to the 8/12/31 controller. Use the separate `~/.local/lib/llama-qwen4/5fd1bc2-adaptive-wide127/bin/llama-server` on cix-acpi, or build `llama-server` from this fork. Replace the existing suffix arguments with this profile; keep the Q8_0 MTP head and `--spec-draft-n-min 1 --spec-draft-n-max 1`. Run on loopback with isolated state for experiments. This was the first cap-127 deployment; the ranked profile above supersedes it. The original bundle and drop-in remain available for rollback.
