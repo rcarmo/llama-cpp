@@ -1005,6 +1005,7 @@ void process_shaders() {
     string_to_spv("iq2_q8_k_prep", "iq2_q8_k_prep.comp", {});
     string_to_spv("iq2_q8_k_routed", "iq2_q8_k_routed.comp", {});
     string_to_spv("iq3_q8_k_routed", "iq3_q8_k_routed.comp", {});
+    string_to_spv("iq2xs_q8_k_routed", "iq2xs_q8_k_routed.comp", {});
 
     string_to_spv("quantize_q8_1", "quantize_q8_1.comp", {});
     string_to_spv("quantize_q8_1_subgroup", "quantize_q8_1.comp", {{"USE_SUBGROUPS", "1"}});
