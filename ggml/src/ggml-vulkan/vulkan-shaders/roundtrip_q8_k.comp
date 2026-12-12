@@ -1,0 +1,50 @@
+#version 450
+
+layout(local_size_x = 64) in;
+layout(push_constant) uniform parameter { uint n_blocks; } p;
+layout(binding = 0, std430) readonly buffer A { vec4 src[]; };
+layout(binding = 1, std430) writeonly buffer D { vec4 dst[]; };
+
+shared float peaks[64];
+shared uint indices[64];
+
+void main() {
+    const uint lane = gl_LocalInvocationIndex;
+    for (uint block = gl_WorkGroupID.x; block < p.n_blocks; block += gl_NumWorkGroups.x) {
+        const uint offset = 64u * block + lane;
+        const vec4 v = src[offset];
+        uint idx = 4u * lane;
+        float peak = v[0];
+        for (uint j = 1; j < 4; ++j) {
+            if (abs(v[j]) > abs(peak)) {
+                peak = v[j];
+                idx = 4u * lane + j;
+            }
+        }
+        peaks[lane] = peak;
+        indices[lane] = idx;
+        barrier();
+        // The CPU reference uses the first signed extremum on ties.
+        for (uint s = 32; s > 0; s >>= 1) {
+            if (lane < s) {
+                const float other = peaks[lane + s];
+                const uint other_idx = indices[lane + s];
+                if (abs(other) > abs(peaks[lane]) || (abs(other) == abs(peaks[lane]) && other_idx < indices[lane])) {
+                    peaks[lane] = other;
+                    indices[lane] = other_idx;
+                }
+            }
+            barrier();
+        }
+        const float max_val = peaks[0];
+        if (max_val == 0.0) {
+            dst[offset] = vec4(0.0);
+        } else {
+            precise float inv = -127.0 / max_val;
+            precise float scale = 1.0 / inv;
+            precise vec4 scaled = v * inv;
+            dst[offset] = min(roundEven(scaled), vec4(127.0)) * scale;
+        }
+        barrier();
+    }
+}

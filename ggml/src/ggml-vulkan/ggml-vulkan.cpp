@@ -1815,7 +1815,7 @@ static constexpr uint32_t ggml_vk_ssm_scan_prefill_shmem_size() {
     return 2 * T * (2 * d_state + rows + 1) * sizeof(float);
 }
 
-static bool ggml_vk_matmul_shmem_support(const vk_device& device, const std::vector<uint32_t>& warptile, bool mul_mat_id, ggml_type src0_type) {
+static bool ggml_vk_matmul_shmem_support(const vk_device& device, const std::vector<uint32_t>& warptile, bool mul_mat_id, ggml_type src0_type, bool force_fp32 = false) {
 
     uint32_t lut_size = 0;
     switch (src0_type) {
@@ -1858,7 +1858,7 @@ static bool ggml_vk_matmul_shmem_support(const vk_device& device, const std::vec
     const bool intel_shmem_stride_pad_zero = device->vendor_id == VK_VENDOR_ID_INTEL && device->coopmat_support &&
                                               device->driver_id == vk::DriverId::eIntelProprietaryWindows;
     const uint32_t bank_conflict_offset = intel_shmem_stride_pad_zero ? 0 : (device->coopmat_support ? 8 : 1);
-    const uint32_t type_size = device->fp16 ? sizeof(ggml_fp16_t) : sizeof(float);
+    const uint32_t type_size = device->fp16 && !force_fp32 ? sizeof(ggml_fp16_t) : sizeof(float);
     const uint32_t warps = warptile[0] / warptile[10];
 
     const uint32_t load_bufs = (warptile[1] + warptile[2]) * (warptile[3] + bank_conflict_offset) * type_size;
@@ -3196,6 +3196,31 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
         std::vector<vk_tile_config> tc_id = {{s_warptile_id, s_wg_denoms, s_align}, {m_warptile_id, m_wg_denoms, m_align}, {l_warptile_id, l_wg_denoms, l_align}};
         std::vector<vk_tile_config> tc_mmqid = {{s_warptile_mmqid, s_mmq_wg_denoms, s_align}, {m_warptile_mmqid, m_mmq_wg_denoms, m_align}, {l_warptile_mmqid, l_mmq_wg_denoms, l_align}};
 
+        if (device->iq_routed_q8_k) {
+            const bool subgroup = device->subgroup_ballot && device->subgroup_require_full_support && subgroup_min_size_16;
+            auto add_routed_q8_k = [&](ggml_type type, size_t size, const void * code) {
+                auto configs = filter_tc(tc_mmqid, type, true);
+                configs.erase(std::remove_if(configs.begin(), configs.end(), [&](const vk_tile_config & tc) {
+                    return !ggml_vk_matmul_shmem_support(device, tc.warptile, true, type, true);
+                }), configs.end());
+                if (!configs.empty()) {
+                    create_mm_pipelines({type, GGML_TYPE_F32, true, false, false, true}, configs,
+                        std::string("matmul_id_q8_k_") + ggml_type_name(type), size, code, sizeof(vk_mat_mat_id_push_constants), mul_mat_id_param_count,
+                        [&](const std::vector<uint32_t> & wt, bool aligned) { return ggml_vk_mul_mm_spec(wt, aligned); },
+                        false, subgroup, subgroup ? mul_mat_subgroup_size_16 : 0);
+                }
+            };
+#define X_ROUTED_Q8_K(TYPE, T) \
+            add_routed_q8_k(TYPE, subgroup ? matmul_id_subgroup_##T##_f32_fp32_len : matmul_id_##T##_f32_fp32_len, \
+                                  subgroup ? matmul_id_subgroup_##T##_f32_fp32_data : matmul_id_##T##_f32_fp32_data);
+            X_ROUTED_Q8_K(GGML_TYPE_IQ1_M, iq1_m)
+            X_ROUTED_Q8_K(GGML_TYPE_IQ2_XXS, iq2_xxs)
+            X_ROUTED_Q8_K(GGML_TYPE_IQ2_XS, iq2_xs)
+            X_ROUTED_Q8_K(GGML_TYPE_IQ2_S, iq2_s)
+            X_ROUTED_Q8_K(GGML_TYPE_IQ3_S, iq3_s)
+#undef X_ROUTED_Q8_K
+        }
+
         if (device->fp16) {
             // FP16 subgroup path - with dot2 runtime selection
             #define SPV_DOT2(NAME) (device->dot2_f16 ? NAME ## _dot2_len : NAME ## _len), (device->dot2_f16 ? NAME ## _dot2_data : NAME ## _data)
@@ -3881,6 +3906,11 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
         }
     }
     ggml_vk_create_pipeline(device, device->pipeline_fa_kv_rows_copy, "fa_kv_rows_copy", fa_kv_rows_copy_len, fa_kv_rows_copy_data, "main", 3, 5 * sizeof(uint32_t), {256 * 8, 1, 1}, {}, 1);
+
+    if (device->iq_routed_q8_k) {
+        ggml_vk_create_pipeline(device, device->pipeline_roundtrip_q8_k, "roundtrip_q8_k", roundtrip_q8_k_len, roundtrip_q8_k_data,
+            "main", 2, sizeof(uint32_t), {1, 1, 1}, {}, 1);
+    }
 
     if (device->subgroup_clustered && device->subgroup_require_full_support) {
         ggml_vk_create_pipeline(device, device->pipeline_quantize_q8_1_x4, "quantize_q8_1_x4", quantize_q8_1_x4_subgroup_len, quantize_q8_1_x4_subgroup_data, "main", 2, sizeof(vk_quantize_q8_1_push_constants), {32 * device->subgroup_size / 8, 1, 1}, { device->subgroup_size }, 1, true, true);
@@ -5885,6 +5915,10 @@ vk_device ggml_vk_get_device(size_t idx) {
                                 ((device->vendor_id == VK_VENDOR_ID_INTEL && (device->architecture == INTEL_XE2 || (device->architecture == INTEL_XE1 && device->uma))) ||
                                  (device->subgroup_size == 32 && device->coopmat_support_16x16x16_f32acc && (getenv("GGML_VK_FORCE_XE_FA") != nullptr)));
 #endif
+
+        device->iq_routed_q8_k = getenv("GGML_VK_IQ_ROUTED_Q8_K") != nullptr &&
+                                 device->vendor_id == VK_VENDOR_ID_INTEL && device->uma &&
+                                 !device->coopmat_support && !device->coopmat2;
 
         ggml_vk_load_shaders(device);
 
@@ -8795,13 +8829,20 @@ static void ggml_vk_mul_mat_id_q_f16(ggml_backend_vk_context * ctx, vk_context& 
                               ctx->device->vendor_id == VK_VENDOR_ID_INTEL &&
                               ggml_is_quantized(src0->type) && src1->type == GGML_TYPE_F32;
 
-    const ggml_type y_kernel_type = ggml_vk_mul_mat_b_type(ctx, src0->type, src1, f16_type,
+    const auto & maps = ctx->device->pipeline_matmul;
+    const auto compat_map = maps.find({src0->type, GGML_TYPE_F32, true, false, false, true});
+    const bool q8_k = compat_map != maps.end() && !x_non_contig && ggml_is_contiguous(src0) &&
+        src1->type == GGML_TYPE_F32 && ggml_is_contiguous(src1) && ne10 % 256 == 0 &&
+        ggml_nbytes(src1) <= ctx->device->properties.limits.maxStorageBufferRange &&
+        ggml_prec_get_src(dst, 1) == GGML_PREC_UNDEFINED && ggml_prec_get_acc(dst) == GGML_PREC_UNDEFINED;
+
+    const ggml_type y_kernel_type = q8_k ? GGML_TYPE_F32 : ggml_vk_mul_mat_b_type(ctx, src0->type, src1, f16_type,
                                         ggml_prec_get_acc(dst), true, can_quantize_y, prefer_f16_b);
 
     const bool quantize_y   = y_kernel_type == GGML_TYPE_Q8_1;
     const bool y_f32_kernel = y_kernel_type == GGML_TYPE_F32;
 
-    const std::vector<vk_matmul_pipeline_pair>* mmp_map =
+    const std::vector<vk_matmul_pipeline_pair>* mmp_map = q8_k ? &compat_map->second :
         ggml_vk_get_mul_mat_mat_pipeline_map(ctx, src0->type, y_kernel_type, ggml_prec_get_acc(dst), true);
 
     const bool qx_needs_dequant = mmp_map == nullptr || x_non_contig;
@@ -8820,6 +8861,7 @@ static void ggml_vk_mul_mat_id_q_f16(ggml_backend_vk_context * ctx, vk_context& 
     const bool y_needs_reformat = !quantize_y && (!ggml_vk_dim01_contiguous(src1) || y_kernel_type != src1->type ||
                                                   y_decode_vector_staging || y_needs_k_padding);
     const bool qy_needs_dequant = y_needs_reformat;
+    const bool stage_y = qy_needs_dequant || quantize_y || q8_k;
 
     const uint32_t kpad = quantize_y ? 0 : ggml_vk_align_size(ne10, ggml_vk_guess_matmul_pipeline_align_map(ctx, *mmp_map, ne01, nei1, true));
     const bool aligned = !quantize_y && ne10 == kpad && ne01 > 8 && nei1 > 8;
@@ -8895,7 +8937,7 @@ static void ggml_vk_mul_mat_id_q_f16(ggml_backend_vk_context * ctx, vk_context& 
             ctx->prealloc_size_x = x_sz;
             ggml_vk_preallocate_buffers(ctx, subctx);
         }
-        if ((qy_needs_dequant || quantize_y) && ctx->prealloc_size_y < y_sz) {
+        if (stage_y && ctx->prealloc_size_y < y_sz) {
             ctx->prealloc_size_y = y_sz;
             ggml_vk_preallocate_buffers(ctx, subctx);
         }
@@ -8914,6 +8956,9 @@ static void ggml_vk_mul_mat_id_q_f16(ggml_backend_vk_context * ctx, vk_context& 
         }
         if (quantize_y) {
             ggml_pipeline_request_descriptor_sets(ctx, to_q8_1, 1);
+        }
+        if (q8_k) {
+            ggml_pipeline_request_descriptor_sets(ctx, ctx->device->pipeline_roundtrip_q8_k, 1);
         }
         ggml_pipeline_request_descriptor_sets(ctx, count_experts, 1);
     }
@@ -8943,7 +8988,7 @@ static void ggml_vk_mul_mat_id_q_f16(ggml_backend_vk_context * ctx, vk_context& 
         x_buf_offset = qx_buf_offset;
         GGML_ASSERT(qx_sz == x_sz);
     }
-    if (qy_needs_dequant) {
+    if (qy_needs_dequant || q8_k) {
         d_Y = ctx->prealloc_y;
         GGML_ASSERT(d_Y->size >= y_sz);
     } else if (quantize_y) {
@@ -9034,14 +9079,28 @@ static void ggml_vk_mul_mat_id_q_f16(ggml_backend_vk_context * ctx, vk_context& 
             ctx->prealloc_y_last_k_padded = false;
         }
     }
+    if (q8_k) {
+        auto & roundtrip = ctx->device->pipeline_roundtrip_q8_k;
+        if (ctx->prealloc_y_last_pipeline_used != roundtrip.get() || ctx->prealloc_y_last_tensor_used != src1) {
+            ggml_vk_sync_buffers(ctx, subctx);
+            const uint32_t blocks = y_ne / 256;
+            const uint32_t groups = std::min(blocks, ctx->device->properties.limits.maxComputeWorkGroupCount[0]);
+            ggml_vk_dispatch_pipeline(ctx, subctx, roundtrip,
+                {vk_subbuffer{d_Qy, qy_buf_offset, qy_sz}, vk_subbuffer{d_Y, 0, y_sz}},
+                std::array<uint32_t, 1>{blocks}, {groups, 1, 1});
+            ctx->prealloc_y_last_pipeline_used = roundtrip.get();
+            ctx->prealloc_y_last_tensor_used = src1;
+            ctx->prealloc_y_last_k_padded = false;
+        }
+    }
     ggml_vk_sync_buffers(ctx, subctx);
 
     const uint64_t x_range = qx_needs_dequant ? x_sz : ggml_nbytes(src0);
-    const uint64_t y_range = (qy_needs_dequant || quantize_y) ? y_sz : ggml_nbytes(src1);
+    const uint64_t y_range = stage_y ? y_sz : ggml_nbytes(src1);
 
     uint32_t stride_batch_x = qx_needs_dequant ? ne00*ne01 : ggml_vk_batch_stride(src0);
     uint32_t stride_b_y = y_needs_k_padding ? y_staged_row_stride : ne10;
-    uint32_t stride_batch_y = y_needs_k_padding ? y_staged_row_stride * ne11 : ((qy_needs_dequant || quantize_y) ? ne10*ne11 : ggml_vk_batch_stride(src1));
+    uint32_t stride_batch_y = y_needs_k_padding ? y_staged_row_stride * ne11 : (stage_y ? ne10*ne11 : ggml_vk_batch_stride(src1));
 
     if (!ggml_vk_dim01_contiguous(src0) && !qx_needs_dequant) {
         stride_batch_x = src0->nb[0] / ggml_type_size(src0->type);
@@ -9064,7 +9123,7 @@ static void ggml_vk_mul_mat_id_q_f16(ggml_backend_vk_context * ctx, vk_context& 
     if (x_non_contig || qx_needs_dequant) {
         ctx->prealloc_x_need_sync = true;
     }
-    if (y_needs_reformat || quantize_y) {
+    if (stage_y) {
         ctx->prealloc_y_need_sync = true;
     }
     ctx->prealloc_split_k_need_sync = true;

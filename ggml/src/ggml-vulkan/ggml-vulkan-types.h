@@ -288,10 +288,11 @@ struct vk_matmul_pipeline_key {
     bool mul_mat_id;
     bool f16acc;
     bool stream_k = false;
+    bool routed_q8_k = false;
 
     bool operator<(const vk_matmul_pipeline_key & o) const {
-        return std::tie(type_a, type_b, mul_mat_id, f16acc, stream_k)
-             < std::tie(o.type_a, o.type_b, o.mul_mat_id, o.f16acc, o.stream_k);
+        return std::tie(type_a, type_b, mul_mat_id, f16acc, stream_k, routed_q8_k)
+             < std::tie(o.type_a, o.type_b, o.mul_mat_id, o.f16acc, o.stream_k, o.routed_q8_k);
     }
 };
 
@@ -801,6 +802,7 @@ struct vk_device_struct {
     int32_t mmvq_mode;
     bool ptq1_mmvq {};
     bool ptq1_mmq_f32_acc {};
+    bool iq_routed_q8_k {};
 
     bool subgroup_size_control;
     uint32_t subgroup_min_size;
@@ -885,6 +887,7 @@ struct vk_device_struct {
     vk_pipeline pipeline_matmul_stream_k_fixup;
     vk_pipeline pipeline_mul_mat_scale_f32;
     vk_pipeline pipeline_quantize_q8_1_x4;
+    vk_pipeline pipeline_roundtrip_q8_k;
 
     vk_pipeline pipeline_dequant[GGML_TYPE_COUNT];
     vk_pipeline pipeline_dequant_transpose[GGML_TYPE_COUNT]; // fused dequant+transpose for FA quant-KV
