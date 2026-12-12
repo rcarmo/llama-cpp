@@ -30,13 +30,17 @@ struct common_ngram_adaptive {
     void miss() {
         level = 0;
         fallback = false;
+        strong_copies = 0;
+        retry_pending = false;
     }
 
-    void observe(int offered, int accepted, int64_t elapsed_us) {
+    void observe(int offered, int accepted, int64_t elapsed_us, int retry_match = 0, int retry_ceiling = 0) {
         if (offered <= 0) {
             return;
         }
         accepted = std::clamp(accepted, 0, offered);
+        const bool retry = retry_pending && offered == widths[level];
+        retry_pending = false;
         // A wide attempt may have used a smaller bucket because of the match or row budget.
         if (widths[level] > normal_cap && offered < widths[level]) {
             while (level > 2 && offered < widths[level]) {
@@ -46,32 +50,54 @@ struct common_ngram_adaptive {
         if (offered == widths[level] && elapsed_us > 0) {
             const double rate = double(accepted + 1) / double(elapsed_us);
             auto & ewma = rates[level];
-            ewma = ewma > 0 ? 0.75 * ewma + 0.25 * rate : rate;
+            ewma = !retry && ewma > 0 ? 0.75 * ewma + 0.25 * rate : rate;
         }
         if (accepted < offered) {
             if (accepted * 2 < offered) {
                 fallback = true;
             }
             level = 0;
+            strong_copies = 0;
             return;
         }
         // A clipped proposal does not establish that the current bucket fits.
         if (offered != widths[level]) {
+            strong_copies = 0;
             return;
         }
         if (level && rates[level] > 0 && rates[level - 1] > 0 && rates[level] < 0.97 * rates[level - 1]) {
             --level;
+            strong_copies = 0;
             return;
         }
-        if (level + 1 < widths.size() &&
-                (rates[level + 1] == 0 || rates[level + 1] >= 0.97 * rates[level])) {
-            ++level;
+        const size_t next = level + 1;
+        if (next == widths.size()) {
+            return;
+        }
+        if (rates[next] == 0 || rates[next] >= 0.97 * rates[level]) {
+            level = next;
+            strong_copies = 0;
+            return;
+        }
+
+        const int min_span = widths[next] == 127 ? 32 : 16;
+        if (retry_ceiling < widths[next] || retry_match < min_span || retried[next]) {
+            strong_copies = 0;
+        } else if (++strong_copies == 2) {
+            // Reprice a stale rung once. Keep the usual rejection and cost backoff.
+            retried[next] = true;
+            retry_pending = true;
+            level = next;
+            strong_copies = 0;
         }
     }
 
 private:
     std::array<double, widths.size()> rates = {};
+    std::array<bool, widths.size()> retried = {};
     size_t level = 0;
+    int strong_copies = 0;
+    bool retry_pending = false;
     bool fallback = false;
 };
 

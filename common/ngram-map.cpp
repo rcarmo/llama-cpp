@@ -48,7 +48,10 @@ static std::string common_tokens_to_str(const llama_tokens & inp, size_t start, 
  */
 llama_tokens common_ngram_simple_draft(
         const common_ngram_simple_config & config,
-        const llama_tokens & tokens, llama_token sampled, int * matched) {
+        const llama_tokens & tokens, llama_token sampled, int * matched, bool rank) {
+    if (matched) {
+        *matched = 0;
+    }
 
     // Simple implementation of self-speculative decoding without a draft model.
     //
@@ -62,7 +65,7 @@ llama_tokens common_ngram_simple_draft(
     llama_tokens draft_tokens;
 
     // We need at least n_draft_min + n_draft_max + 1 tokens.
-    if (cur_len <= n_draft_min + (matched ? n_draft_min : n_draft_max) + 1) {
+    if (cur_len <= n_draft_min + (matched && n_draft_max > 31 ? n_draft_min : n_draft_max) + 1) {
         return draft_tokens;
     }
 
@@ -74,18 +77,41 @@ llama_tokens common_ngram_simple_draft(
     }
     pattern.push_back(sampled); // add the last token to the pattern
 
-    size_t match_pos = 0; // we ignore position 0, position 0 == no match
-                          // search backwards, but skip the current match (we are currently there)
+    auto match_span = [&](size_t pos) {
+        size_t span = n_draft_min;
+        while (span < 128 && span - n_draft_min < pos && span <= cur_len &&
+                tokens[pos + n_draft_min - span - 1] == tokens[cur_len - span]) {
+            ++span;
+        }
+        return span;
+    };
+    size_t match_pos = 0;
+    size_t best_span = 0;
+    size_t first_match = 0;
+    int candidates = 0;
     for (size_t j = cur_len - n_draft_min - 1; j > 0; --j) {
-        bool match = true;
-        for (size_t k = 0; k < pattern.size(); ++k) {
-            if (tokens[j + k] != pattern[k]) {
-                match = false;
-                break;
+        // Bound extra work relative to the original newest-match scan.
+        if (rank && first_match && first_match - j > 4096) {
+            break;
+        }
+        if (!std::equal(pattern.begin(), pattern.end(), tokens.begin() + j)) {
+            continue;
+        }
+        if (!rank) {
+            match_pos = j;
+            break;
+        }
+        if (!first_match) {
+            first_match = j;
+        }
+        if (cur_len - j - n_draft_min >= n_draft_min) {
+            const size_t span = match_span(j);
+            if (span > best_span) {
+                match_pos = j;
+                best_span = span;
             }
         }
-        if (match) {
-            match_pos = j;
+        if (++candidates == 16 || best_span >= 128) {
             break;
         }
     }
@@ -105,12 +131,7 @@ llama_tokens common_ngram_simple_draft(
             match_pos, pattern.size(), copy_max);
 
     if (matched) {
-        size_t span = n_draft_min;
-        while (span < 128 && span - n_draft_min < match_pos && span < cur_len + 1 &&
-                tokens[match_pos + n_draft_min - span - 1] == tokens[cur_len - span]) {
-            ++span;
-        }
-        *matched = span;
+        *matched = rank ? best_span : match_span(match_pos);
     }
     draft_tokens.reserve(copy_max);
     for (size_t j = 0; j < copy_max; ++j) {
