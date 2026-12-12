@@ -1,5 +1,6 @@
 #include "server-context.h"
 #include <atomic>
+#include <chrono>
 #include <thread>
 #include "base64.hpp"
 #include "server-chat.h"
@@ -360,6 +361,8 @@ struct server_slot {
     slot_state state = SLOT_STATE_IDLE;
 
     server_prompt prompt;
+    bool phase_prompt = false;
+    bool phase_retry_cpu = false;
 
     bool prompt_save(server_prompt_cache & prompt_cache) const {
         if (prompt.tokens.size() == 0) {
@@ -450,6 +453,8 @@ struct server_slot {
     void reset() {
         SLT_DBG(*this, "%s", "\n");
 
+        phase_prompt = false;
+        phase_retry_cpu = false;
         spec_is_replay = false;
         spec_verification = {};
 
@@ -1137,6 +1142,16 @@ private:
 
     common_speculative_ptr spec;
 
+    struct phase_contexts {
+        common_init_result_ptr target;
+        llama_context_ptr draft;
+        common_speculative_ptr spec;
+        llama_context * context() const { return target->context(); }
+    };
+    std::unique_ptr<phase_contexts> phase;
+    std::atomic<int> phase_task{-1};
+    std::atomic<bool> phase_cancelled{false};
+
     bool add_bos_token = true;
 
     int32_t n_ctx; // total context for all clients / slots
@@ -1180,6 +1195,8 @@ private:
     int64_t t_last_load_progress_ms = 0;
 
     void destroy() {
+        phase.reset();
+        phase_task = -1;
         spec.reset();
         spec_init.reset();
 
@@ -1242,6 +1259,76 @@ private:
                 {"value", progress},
             });
         }
+        return true;
+    }
+
+    bool init_phase_prefill() {
+        if (!env_truthy("LLAMA_SIGMA_GPU_PREFILL")) {
+            return true;
+        }
+        const auto & p = params_base;
+        char arch[32] = {};
+        llama_model_meta_val_str(model_tgt, "general.architecture", arch, sizeof(arch));
+        const auto & d = p.speculative.draft;
+        const auto is_mtp = [](auto type) { return type == COMMON_SPECULATIVE_TYPE_DRAFT_MTP; };
+        const auto * device_name = "Vulkan0";
+        auto * dev = ggml_backend_dev_by_name(device_name);
+        auto * cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+        if (p.hostnames != std::vector<std::string>{"127.0.0.1"} || p.port != 18112 || p.n_parallel != 1 ||
+            !dev || !cpu || !strstr(ggml_backend_dev_description(dev), "Iris(R) Xe") ||
+            strcmp(arch, "qwen4exp") != 0 || llama_model_n_layer(model_tgt) != 40 ||
+            llama_model_n_layer_nextn(model_tgt) != 1 || llama_n_ctx(ctx_tgt) != 4096 ||
+            llama_n_batch(ctx_tgt) != 512 || llama_n_ubatch(ctx_tgt) != 256 ||
+            p.n_gpu_layers != 0 || p.devices != std::vector<ggml_backend_dev_t>{nullptr} ||
+            !p.no_kv_offload || !p.no_op_offload || p.fit_params || p.cache_ram_mib != 512 ||
+            p.kv_unified || p.embedding || mctx || !p.lora_adapters.empty() || (!p.tensor_buft_overrides.empty() && p.tensor_buft_overrides.front().pattern) ||
+            p.n_ctx_checkpoints < 2 || !spec || !ctx_dft || !model_dft ||
+            d.n_gpu_layers != 0 || d.devices != std::vector<ggml_backend_dev_t>{nullptr} ||
+            d.mparams.get_paths() != p.model.get_paths() || (!d.tensor_buft_overrides.empty() && d.tensor_buft_overrides.front().pattern) || d.n_min != 1 || d.n_max != 1 ||
+            p.speculative.has_synth() || d.probabilistic ||
+            std::count_if(p.speculative.types.begin(), p.speculative.types.end(), is_mtp) != 1 ||
+            std::any_of(p.speculative.types.begin(), p.speculative.types.end(), [&](auto type) {
+                return type != COMMON_SPECULATIVE_TYPE_NONE && !is_mtp(type);
+            }) ||
+            ctx_tgt_seq_rm_type != COMMON_CONTEXT_SEQ_RM_TYPE_RS || ctx_dft_seq_rm_type != COMMON_CONTEXT_SEQ_RM_TYPE_PART ||
+            getenv("GGML_VK_IQ_ROUTED_Q8_K") || getenv("GGML_VK_IQ2_X86_ORDER") ||
+            getenv("GGML_VK_SWIGLU_X86_ORDER") || getenv("GGML_VK_ROUTER_X86_NORM")) {
+            SRV_ERR("%s", "Sigma GPU prefill requires the checked Iris Xe, Qwen4, CPU MTP1 and loopback configuration\n");
+            return false;
+        }
+
+        auto scratch = std::make_unique<phase_contexts>();
+        auto gpu = p;
+        gpu.devices = {dev, nullptr};
+        gpu.n_gpu_layers = 26; // includes output and the unused embedded NextN layer
+        gpu.tensor_buft_overrides = {
+            {R"(^(blk\.40\.|output(?:_hc_.*)?\.weight$))", ggml_backend_dev_buffer_type(cpu)}, {nullptr, nullptr},
+        };
+        gpu.no_kv_offload = false;
+        gpu.load_progress_callback = nullptr;
+        gpu.load_progress_callback_user_data = nullptr;
+        scratch->target = common_init_from_params(gpu);
+        if (!scratch->context()) {
+            return false;
+        }
+        auto draft = common_context_params_to_llama(common_base_params_to_speculative(p));
+        draft.ctx_type = LLAMA_CONTEXT_TYPE_MTP;
+        draft.n_rs_seq = 0;
+        draft.n_ctx = llama_n_ctx(ctx_dft);
+        draft.n_ubatch = llama_n_ubatch(ctx_dft);
+        scratch->draft.reset(llama_init_from_model(model_dft, draft));
+        if (!scratch->draft) {
+            return false;
+        }
+        auto spec_params = p.speculative;
+        spec_params.draft.ctx_tgt = scratch->context();
+        spec_params.draft.ctx_dft = scratch->draft.get();
+        scratch->spec.reset(common_speculative_init(spec_params, 1));
+        if (!scratch->spec) {
+            return false;
+        }
+        phase = std::move(scratch);
+        SRV_INF("%s", "phase_prefill enabled: Vulkan0 suffix=24 min_tokens=1044 CPU draft and decode\n");
         return true;
     }
 
@@ -1673,6 +1760,10 @@ private:
                     params_base.n_ctx_checkpoints, params_base.checkpoint_min_step);
         } else {
             SRV_TRC("%s", "context checkpoints disabled\n");
+        }
+
+        if (!init_phase_prefill()) {
+            return false;
         }
 
         model_name = server_get_model_name(params_base);
@@ -2281,7 +2372,7 @@ private:
         return slot.has_next_token; // continue
     }
 
-    void populate_token_probs(const server_slot & slot, completion_token_output & result, bool post_sampling, bool special, int idx) const {
+    void populate_token_probs(const server_slot & slot, completion_token_output & result, bool post_sampling, bool special, int idx, llama_context * logits_ctx) const {
         const size_t n_probs_request = slot.task->params.sampling.n_probs;
 
         if (post_sampling) {
@@ -2313,7 +2404,7 @@ private:
                 });
             }
         } else {
-            std::vector<llama_token_data> cur = get_token_probabilities(ctx_tgt, idx, n_probs_request);
+            std::vector<llama_token_data> cur = get_token_probabilities(logits_ctx, idx, n_probs_request);
             const size_t max_probs = cur.size();
             const size_t n_probs = std::min(max_probs, n_probs_request);
 
@@ -2786,10 +2877,17 @@ private:
         //       this is not true for SWA models: https://github.com/ggml-org/llama.cpp/pull/24411#issuecomment-4677983225
         cur.update_pos(slot.prompt.n_tokens() - n_tokens_cur, pos_min, pos_max);
 
-        cur.update_tgt(ctx_tgt, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
-        cur.update_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
-        // stash the draft's speculative state with the checkpoint
-        common_speculative_get_state(spec.get(), slot.id, cur.data_spec);
+        if (slot.phase_prompt) {
+            if (!save_phase_state(cur, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY)) {
+                discard_phase_prompt(slot, false);
+                batch.clear();
+                return;
+            }
+        } else {
+            cur.update_tgt(ctx_tgt, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+            cur.update_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+            common_speculative_get_state(spec.get(), slot.id, cur.data_spec);
+        }
 
         slot.prompt.checkpoints.push_back(std::move(ckpt));
 
@@ -3016,6 +3114,17 @@ private:
 
     // returns false to decline the task, it is offered again after the decode is done
     bool process_single_task(server_task && task, bool is_yielding) {
+        if (task.type == SERVER_TASK_TYPE_CANCEL && task.id_target == phase_task.load()) {
+            phase_cancelled = true;
+            if (!is_yielding) {
+                for (auto & slot : slots) {
+                    if (slot.task && slot.task->id == task.id_target && slot.phase_prompt) {
+                        discard_phase_prompt(slot, true);
+                        return true;
+                    }
+                }
+            }
+        }
         // while yielding, an encode / decode is running and only reading the server state is safe
         if (is_yielding && task.type != SERVER_TASK_TYPE_METRICS && task.type != SERVER_TASK_TYPE_SLOT_GET) {
             SRV_DBG("decoding, decline task, id_task = %d\n", task.id);
@@ -3660,7 +3769,11 @@ private:
                             return !slot.spec_i_batch.empty();
                         });
                 const int64_t mtp_decode_start_us = mtp_profile ? ggml_time_us() : 0;
-                bool ok = decode(n_batch, off);
+                const bool phase_batch = phase && slots.front().phase_prompt;
+                if (phase_batch && !decode_phase_prompt(slots.front(), off, n_tokens)) {
+                    break;
+                }
+                bool ok = phase_batch || decode(n_batch, off);
                 if (mtp_profile) {
                     SRV_INF("GGML_SPECULATIVE_PROFILE phase=target_decode rows=%d us=%lld ok=%d\n",
                             n_tokens, (long long) (ggml_time_us() - mtp_decode_start_us), ok ? 1 : 0);
@@ -4339,9 +4452,19 @@ private:
                         metrics.add_prompt_cached(n_past);
 
                         slot.prompt.tokens.keep_first(n_past);
+                        if (phase && slot.can_speculate() && !slot.phase_retry_cpu && !n_past && !batch.size() &&
+                            slot.task->type == SERVER_TASK_TYPE_COMPLETION && !slot.task->is_parent() && !slot.task->is_child() &&
+                            !input_tokens.has_mtmd && slot.lora.empty() && !slot.task->params.sampling.backend_sampling &&
+                            slot.task->n_tokens() >= 1044) {
+                            slot.prompt.checkpoints.clear();
+                            slot.phase_prompt = true;
+                            phase_cancelled = false;
+                            phase_task = slot.task->id;
+                            SLT_INF(slot, "phase_prefill begin tokens=%d\n", slot.task->n_tokens());
+                        }
 
                         // this is to signal the client that the request has started processing
-                        if (slot.task->params.stream) {
+                        if (slot.task->params.stream && !slot.phase_retry_cpu) {
                             if (slot.task->params.return_progress) {
                                 // send initial 0% progress update if needed
                                 send_partial_response(slot, {}, true);
@@ -4370,7 +4493,9 @@ private:
 
                     SLT_TRC(slot, "cached n_tokens = %d, memory_seq_rm [%d, end)\n", slot.prompt.n_tokens(), p0);
 
-                    slot.mem.seq_rm(slot.id, p0, -1);
+                    if (!slot.phase_prompt || p0 == 0) {
+                        slot.mem.seq_rm(slot.id, p0, -1);
+                    }
 
                     // shared prompt prefix: once it is processed, the children continue from it with their own prompt
                     bool wait_shared = false;
@@ -4581,8 +4706,9 @@ private:
                         }
                     }
 
-                    const auto pos_min = llama_memory_seq_pos_min(llama_get_memory(ctx_tgt), slot.id);
-                    const auto pos_max = llama_memory_seq_pos_max(llama_get_memory(ctx_tgt), slot.id);
+                    const auto checkpoint_ctx = slot.phase_prompt ? phase->context() : ctx_tgt;
+                    const auto pos_min = llama_memory_seq_pos_min(llama_get_memory(checkpoint_ctx), slot.id);
+                    const auto pos_max = llama_memory_seq_pos_max(llama_get_memory(checkpoint_ctx), slot.id);
 
                     // nothing to checkpoint yet
                     // TODO: is this check needed?
@@ -4607,7 +4733,7 @@ private:
                     }
                 }
 
-                if (!slot_batched) {
+                if (!slot_batched && batch.size() > 0) {
                     slot_batched = &slot;
                 }
             });
@@ -4832,6 +4958,98 @@ private:
         return true;
     }
 
+    bool save_phase_state(common_prompt_checkpoint & state, llama_state_seq_flags flags) {
+        auto save = [flags](llama_context * ctx, auto & data) {
+            const size_t size = llama_state_seq_get_size_ext(ctx, 0, flags);
+            if (!size || size > 256u * 1024 * 1024) {
+                return false;
+            }
+            data.resize(size);
+            return llama_state_seq_get_data_ext(ctx, data.data(), size, 0, flags) == size;
+        };
+        return save(phase->context(), state.data_tgt) && save(phase->draft.get(), state.data_dft) &&
+            common_speculative_get_state(phase->spec.get(), 0, state.data_spec) && state.data_spec.size() == 32768;
+    }
+
+    void clear_phase_scratch() {
+        for (auto * ctx : {phase->context(), phase->draft.get()}) {
+            llama_synchronize(ctx);
+            llama_memory_clear(llama_get_memory(ctx), false);
+        }
+        common_speculative_set_state(phase->spec.get(), 0, std::vector<uint8_t>(32768));
+        phase_task = -1;
+    }
+
+    void discard_phase_prompt(server_slot & slot, bool cancelled) {
+        SLT_WRN(slot, "phase_prefill %s\n", cancelled ? "cancelled" : "fallback_cpu");
+        clear_phase_scratch();
+        n_prompt_queued = 0;
+        slot.phase_prompt = false;
+        slot.prompt_clear();
+        common_speculative_set_state(spec.get(), 0, std::vector<uint8_t>(32768));
+        if (cancelled) {
+            slot.release();
+        } else {
+            slot.phase_retry_cpu = true;
+            slot.i_batch = -1;
+            slot.stats = {};
+            slot.state = SLOT_STATE_STARTED;
+        }
+    }
+
+    bool decode_phase_prompt(server_slot & slot, int32_t off, int32_t count) {
+        const bool last = slot.state == SLOT_STATE_DONE_PROMPT;
+        auto * gpu = phase->context();
+        auto * draft = phase->draft.get();
+        bool ok = false;
+        const auto start = ggml_time_us();
+        metrics_pre_decode();
+        try {
+            queue_tasks.yield_to_queue([&] {
+                if (phase_cancelled || llama_process(gpu, LLAMA_PROCESS_TYPE_DECODE, batch.view.get()) != 0 ||
+                    !common_speculative_process(phase->spec.get(), batch.view)) {
+                    return;
+                }
+                if (!last) {
+                    ok = true;
+                    return;
+                }
+                llama_synchronize(gpu);
+                llama_synchronize(draft);
+                common_prompt_checkpoint full;
+                const auto t_copy = ggml_time_us();
+                SLT_DBG(slot, "%s", "phase_prefill handoff_begin\n");
+                // Bounded fault injection for the loopback gate; unset in timed runs.
+                if (env_truthy("LLAMA_SIGMA_TEST_PAUSE_HANDOFF")) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+                }
+                if (phase_cancelled || !save_phase_state(full, LLAMA_STATE_SEQ_FLAGS_NONE) ||
+                    !full.load_tgt(ctx_tgt, slot.id, LLAMA_STATE_SEQ_FLAGS_NONE) ||
+                    env_truthy("LLAMA_SIGMA_TEST_FAIL_HANDOFF") || phase_cancelled ||
+                    !full.load_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_NONE)) {
+                    return;
+                }
+                common_speculative_set_state(spec.get(), slot.id, full.data_spec);
+                const llama_pos expected = slot.prompt.tokens.pos_next() - 1;
+                ok = llama_memory_seq_pos_max(llama_get_memory(ctx_tgt), slot.id) == expected &&
+                    llama_memory_seq_pos_max(llama_get_memory(ctx_dft), slot.id) == expected;
+                SLT_INF(slot, "phase_prefill handoff bytes=%zu us=%" PRId64 " ok=%d\n", full.size(), ggml_time_us() - t_copy, (int) ok);
+            });
+        } catch (const std::exception & e) {
+            SLT_WRN(slot, "phase_prefill error: %s\n", e.what());
+            ok = false;
+        }
+        if (!ok || phase_cancelled) {
+            discard_phase_prompt(slot, phase_cancelled);
+            return false;
+        }
+        metrics_post_decode(off, count, last);
+        if (last) {
+            SLT_DBG(slot, "phase_prefill final batch and handoff us=%" PRId64 "\n", ggml_time_us() - start);
+        }
+        return true;
+    }
+
     void post_decode(int32_t n_batch_tokens, int32_t off) {
         // for checking if a given batch index is inside the current sub-batch
         auto is_inside_view = [&](int32_t idx) {
@@ -4905,13 +5123,15 @@ private:
                 return; // sample using speculative decoding
             }
 
-            // shifted according to the current sub-batch
+            // The first token uses the prefill logits after a successful restore.
+            const bool phase_first = slot.phase_prompt;
+            auto * logits_ctx = phase_first ? phase->context() : slot.ctx_tgt;
             const int tok_idx = slot.i_batch - off;
 
             llama_token id;
             {
                 scoped_timer timer(t_sampl, n_sampl);
-                id = common_sampler_sample(slot.smpl.get(), slot.ctx_tgt, tok_idx);
+                id = common_sampler_sample(slot.smpl.get(), logits_ctx, tok_idx);
             }
 
             slot.i_batch = -1;
@@ -4937,7 +5157,11 @@ private:
             result.prob         = 1.0f; // TODO: set it here instead of doing inside populate_token_probs
 
             if (slot.task->params.sampling.n_probs > 0) {
-                populate_token_probs(slot, result, slot.task->params.post_sampling_probs, params_base.special, tok_idx);
+                populate_token_probs(slot, result, slot.task->params.post_sampling_probs, params_base.special, tok_idx, logits_ctx);
+            }
+            if (phase_first) {
+                clear_phase_scratch();
+                slot.phase_prompt = false;
             }
 
             if (!process_token(result, slot)) {
@@ -5109,7 +5333,7 @@ private:
 
                 // post_sampling_probs is not supported with speculative decoding
                 if (slot.task->params.sampling.n_probs > 0 && !slot.task->params.post_sampling_probs) {
-                    populate_token_probs(slot, result, false, params_base.special, spec_i_batch[i]);
+                    populate_token_probs(slot, result, false, params_base.special, spec_i_batch[i], slot.ctx_tgt);
                 }
 
                 slot.stats.n_gen += 1;
