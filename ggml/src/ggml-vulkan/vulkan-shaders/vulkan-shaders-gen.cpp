@@ -1045,6 +1045,7 @@ void process_shaders() {
         {"f16",  {{"A_TYPE", "float16_t"}, {"D_TYPE", "float16_t"}}},
         {"bf16", {{"A_TYPE", "uint16_t"},  {"D_TYPE", "uint16_t"}, {"DATA_A_BF16", "1"}, {"DATA_D_BF16", "1"}}},
     };
+    string_to_spv("swiglu_x86_f32", "swiglu.comp", {{"A_TYPE", "float"}, {"D_TYPE", "float"}, {"SWIGLU_X86_ORDER", "1"}});
     for (const auto & [t, dict] : float_types) {
         for (const std::string op : {"exp", "expm1", "gelu", "gelu_erf", "gelu_quick", "silu", "relu", "sqr", "sqrt", "sin",
                                      "cos", "clamp", "leaky_relu", "neg", "tanh", "sigmoid", "hardsigmoid", "hardswish", "abs",

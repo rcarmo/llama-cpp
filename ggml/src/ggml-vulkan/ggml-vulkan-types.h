@@ -804,6 +804,7 @@ struct vk_device_struct {
     bool ptq1_mmq_f32_acc {};
     bool iq_routed_q8_k {};
     bool iq2_x86_order {};
+    bool swiglu_x86_order {};
 
     bool subgroup_size_control;
     uint32_t subgroup_min_size;
@@ -998,6 +999,7 @@ struct vk_device_struct {
 
     // [src/dst 0=fp32,1=fp16,2=bf16]
     vk_pipeline pipeline_glu[GGML_GLU_OP_COUNT][3];
+    vk_pipeline pipeline_swiglu_x86_f32;
 
     vk_pipeline pipeline_silu_back_f32;
     vk_pipeline pipeline_soft_max_f32, pipeline_soft_max_f32_f16;

@@ -4227,6 +4227,11 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
     CREATE_GLU(geglu_erf, GEGLU_ERF)
     CREATE_GLU(geglu_quick, GEGLU_QUICK)
 #undef CREATE_GLU
+    if (device->swiglu_x86_order) {
+        ggml_vk_create_pipeline(device, device->pipeline_swiglu_x86_f32, "swiglu_x86_f32", swiglu_x86_f32_len, swiglu_x86_f32_data,
+            "main", 3, sizeof(vk_op_glu_push_constants), {512, 1, 1}, {}, 1, true);
+    }
+
 
     ggml_vk_create_pipeline(device, device->pipeline_silu_back_f32, "silu_back_f32", silu_back_f32_len, silu_back_f32_data, "main", 3, sizeof(vk_op_push_constants), {512, 1, 1}, {}, 1);
 
@@ -5938,6 +5943,12 @@ vk_device ggml_vk_get_device(size_t idx) {
 #if defined(__x86_64__) || defined(_M_X64)
         const char * iq2_x86_order = getenv("GGML_VK_IQ2_X86_ORDER");
         device->iq2_x86_order = device->iq_routed_q8_k && device->fp16 && device->shader_int64 && iq2_x86_order && strcmp(iq2_x86_order, "1") == 0;
+#endif
+
+#if defined(__x86_64__) || defined(_M_X64)
+        const char * swiglu_x86_order = getenv("GGML_VK_SWIGLU_X86_ORDER");
+        device->swiglu_x86_order = device->vendor_id == VK_VENDOR_ID_INTEL && device->properties.deviceID == 0xa7a0 &&
+                                   device->uma && device->shader_int64 && swiglu_x86_order && strcmp(swiglu_x86_order, "1") == 0;
 #endif
 
         ggml_vk_load_shaders(device);
@@ -10979,6 +10990,11 @@ static vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const 
     case GGML_OP_UNARY:
         return ggml_vk_float_pipeline(ctx->device->pipeline_unary[ggml_get_unary_op(dst)], src0, dst);
     case GGML_OP_GLU:
+        if (ctx->device->swiglu_x86_order && ggml_get_glu_op(dst) == GGML_GLU_OP_SWIGLU && src1 &&
+            src0->type == GGML_TYPE_F32 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 &&
+            dst->ne[0] % 8 == 0 && ggml_is_contiguous(src0) && ggml_is_contiguous(src1) && ggml_is_contiguous(dst)) {
+            return ctx->device->pipeline_swiglu_x86_f32;
+        }
         return ggml_vk_float_pipeline(ctx->device->pipeline_glu[ggml_get_glu_op(dst)], src0, dst);
     case GGML_OP_SOFT_MAX:
         GGML_ASSERT(!src1 || src1->type == GGML_TYPE_F32 || src1->type == GGML_TYPE_F16);
