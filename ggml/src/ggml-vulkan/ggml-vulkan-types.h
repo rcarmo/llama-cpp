@@ -805,6 +805,7 @@ struct vk_device_struct {
     bool iq_routed_q8_k {};
     bool iq2_x86_order {};
     bool swiglu_x86_order {};
+    bool router_x86_norm {};
 
     bool subgroup_size_control;
     uint32_t subgroup_min_size;
@@ -1104,6 +1105,7 @@ struct vk_device_struct {
 
     // [2] is for whether to take n_experts from spec constant (0) or push constant (1)
     vk_pipeline pipeline_topk_moe[num_topk_moe_pipelines][2];
+    vk_pipeline pipeline_topk_moe_x86_norm;
 
     std::vector<vk_pipeline_ref> all_pipelines;
 

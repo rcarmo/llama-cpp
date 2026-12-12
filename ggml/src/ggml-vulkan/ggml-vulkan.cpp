@@ -4861,6 +4861,11 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
     ggml_vk_create_pipeline(device, device->pipeline_conv2d_dw_whcn_f16_f32, "conv2d_dw_whcn_f16_f32", conv2d_dw_whcn_f16_f32_len, conv2d_dw_whcn_f16_f32_data, "main", 3, sizeof(vk_op_conv2d_dw_push_constants), {512, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_conv2d_dw_cwhn_f16_f32, "conv2d_dw_cwhn_f16_f32", conv2d_dw_cwhn_f16_f32_len, conv2d_dw_cwhn_f16_f32_data, "main", 3, sizeof(vk_op_conv2d_dw_push_constants), {512, 1, 1}, {}, 1);
 
+    if (device->router_x86_norm) {
+        ggml_vk_create_pipeline(device, device->pipeline_topk_moe_x86_norm, "topk_moe_x86_norm", topk_moe_x86_norm_len,
+            topk_moe_x86_norm_data, "main", 3, sizeof(float), {1, 1, 1}, {}, 1);
+    }
+
     for (uint32_t use_push = 0; use_push < 2; ++use_push) {
         for (uint32_t i = 0; i < num_topk_moe_pipelines; ++i) {
             ggml_vk_create_pipeline2(device, device->pipeline_topk_moe[i][use_push], "topk_moe_f32_"+std::to_string(i), topk_moe_f32_len, topk_moe_f32_data, "main", 4, sizeof(vk_op_topk_moe_push_constants), {1, 1, 1}, {device->subgroup_size, 1u<<i, use_push}, 1, true, true, device->subgroup_size);
@@ -5949,6 +5954,12 @@ vk_device ggml_vk_get_device(size_t idx) {
         const char * swiglu_x86_order = getenv("GGML_VK_SWIGLU_X86_ORDER");
         device->swiglu_x86_order = device->vendor_id == VK_VENDOR_ID_INTEL && device->properties.deviceID == 0xa7a0 &&
                                    device->uma && device->shader_int64 && swiglu_x86_order && strcmp(swiglu_x86_order, "1") == 0;
+#endif
+
+#if defined(__x86_64__) || defined(_M_X64)
+        const char * router_norm = getenv("GGML_VK_ROUTER_X86_NORM");
+        device->router_x86_norm = device->vendor_id == VK_VENDOR_ID_INTEL && device->properties.deviceID == 0xa7a0 &&
+                                  device->uma && device->shader_int64 && router_norm && strcmp(router_norm, "1") == 0;
 #endif
 
         ggml_vk_load_shaders(device);
@@ -13517,6 +13528,19 @@ void ggml_vk_topk_moe(ggml_backend_vk_context * ctx, vk_context& subctx, ggml_cg
     std::array<uint32_t, 3> elements = { CEIL_DIV(n_rows, rows_per_block), 1, 1 };
 
     ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, {logits_buf, bias_buf, weights_buf, ids_buf}, pc, elements);
+
+    // Keep the stock expert IDs. The optional pass rewrites only weights in admitted rows.
+    if (ctx->device->router_x86_norm && mode == TOPK_MOE_EARLY_SOFTMAX_NORM && !ctx->fused_topk_moe_scale &&
+        n_experts == 256 && n_expert_used == 8 && n_rows > 0 &&
+        uint32_t(n_rows) <= ctx->device->properties.limits.maxComputeWorkGroupCount[0] &&
+        pc.clamp_min == 6.103515625e-5f && pc.clamp_max == std::numeric_limits<float>::infinity() &&
+        logits->ne[2] == 1 && logits->ne[3] == 1 && weights->ne[2] == n_rows && weights->ne[3] == 1) {
+        auto & norm = ctx->device->pipeline_topk_moe_x86_norm;
+        ggml_pipeline_request_descriptor_sets(ctx, norm, 1);
+        ggml_vk_sync_buffers(ctx, subctx);
+        ggml_vk_dispatch_pipeline(ctx, subctx, norm, {logits_buf, ids_buf, weights_buf},
+            std::array<float, 1>{pc.clamp_min}, {uint32_t(n_rows), 1, 1});
+    }
 }
 
 void ggml_vk_rope(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_cgraph * cgraph, int node_idx, bool backprop) {

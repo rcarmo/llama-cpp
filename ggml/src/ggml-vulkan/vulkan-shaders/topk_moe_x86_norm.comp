@@ -1,0 +1,66 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#include "swiglu_x86_math.glsl"
+
+layout(local_size_x=1) in;
+layout(push_constant) uniform Params {float clamp_min;} p;
+layout(binding=0,std430) readonly buffer A {float logits[];};
+layout(binding=1,std430) readonly buffer I {uint ids[];};
+layout(binding=2,std430) writeonly buffer D {float weights[];};
+
+// Admit only values exactly representable in units of 2^-40.
+bool fixed40(float x, out uint64_t v) {
+    uint u=floatBitsToUint(x);
+    int shift=int((u>>23u)&255u)-110;
+    if (!(x>0.0 && x<=8.0) || shift<0 || shift>24) return false;
+    v=uint64_t((u&0x7fffffu)|0x800000u)<<uint(shift);
+    return true;
+}
+float cast_rne(uint64_t x) {
+    int l=63; while ((x>>uint(l))==0ul) --l;
+    uint s=uint(l-23);
+    uint64_t q=x>>s, r=x-(q<<s), h=1ul<<(s-1u);
+    q+=uint64_t(r>h || (r==h && (q&1ul)!=0ul));
+    return uintBitsToFloat((uint(l-40+126)<<23u)+uint(q));
+}
+float inv_rne(uint64_t x) {
+    int l=63; while ((x>>uint(l))==0ul) --l;
+    int e=40-l-int((x&(x-1ul))!=0ul);
+    int shift=63-e;
+    uint64_t q=0ul,r=0ul;
+    for (int i=shift;i>=0;--i) {
+        r=(r<<1u)|uint64_t(i==shift);
+        if (r>=x) {r-=x;if(i<32)q|=1ul<<uint(i);}
+    }
+    q+=uint64_t(2ul*r>x || (2ul*r==x && (q&1ul)!=0ul));
+    return uintBitsToFloat((uint(e+126)<<23u)+uint(q));
+}
+void main() {
+    uint row=gl_WorkGroupID.x;
+    float mx=-1.0/0.0, mn=1.0/0.0;
+    for (uint j=0u;j<256u;++j) {
+        float x=logits[256u*row+j];
+        if (isnan(x)||isinf(x)) return;
+        mx=max(mx,x);mn=min(mn,x);
+    }
+    if (mx-mn>8.0) return;
+    uint64_t total=0ul;
+    for (uint j=0u;j<256u;j+=8u) {
+        precise float v[8];
+        for (uint k=0u;k<8u;++k) v[k]=x86_exp(logits[256u*row+j+k]-mx);
+        precise float a=v[0]+v[4], b=v[1]+v[5], c=v[2]+v[6], d=v[3]+v[7];
+        precise float sum=(a+c)+(b+d);
+        uint64_t t; if (!fixed40(sum,t)) return;
+        total+=t;
+    }
+    precise float inv=inv_rne(total);
+    precise float selected[8];uint64_t ss=0ul;
+    for (uint k=0u;k<8u;++k) {
+        uint id=ids[256u*row+k]; if (id>=256u) return;
+        selected[k]=x86_exp(logits[256u*row+id]-mx)*inv;
+        uint64_t t; if (!fixed40(selected[k],t)) return;
+        ss+=t;
+    }
+    precise float divisor=max(cast_rne(ss),p.clamp_min);
+    for (uint k=0u;k<8u;++k) weights[8u*row+k]=div_rne(selected[k],divisor);
+}
