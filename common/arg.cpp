@@ -4460,6 +4460,16 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params) { params.speculative.ngram_simple_adaptive = true; }
     ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}));
     add_opt(common_arg(
+        {"--spec-ngram-simple-rank"},
+        "prefer longer backwards matches among recent ngram-simple candidates",
+        [](common_params & params) { params.speculative.ngram_simple_rank = true; }
+    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}));
+    add_opt(common_arg(
+        {"--spec-ngram-simple-retry"},
+        "retry a blocked adaptive ngram-simple width once per request after consecutive strong copies",
+        [](common_params & params) { params.speculative.ngram_simple_retry = true; }
+    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}));
+    add_opt(common_arg(
         {"--spec-ngram-simple-min-hits"}, "N",
         string_format("minimum hits for ngram-simple speculative decoding (default: %d)", params.speculative.ngram_simple.min_hits),
         [](common_params & params, int value) {

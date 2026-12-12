@@ -2527,7 +2527,13 @@ struct common_speculative_impl_ngram_simple : public common_speculative_impl {
     // shared across all sequences
     common_ngram_simple_config config;
 
+    struct retry_observation {
+        int match = 0;
+        int ceiling = 0;
+    };
+    const bool rank;
     std::vector<common_ngram_adaptive> adaptive;
+    std::vector<retry_observation> retry;
 
     common_speculative_impl_ngram_simple(
             const common_params_speculative & params, uint32_t n_seq,
@@ -2535,7 +2541,9 @@ struct common_speculative_impl_ngram_simple : public common_speculative_impl {
         : common_speculative_impl(COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE, n_seq, params.ngram_simple.size_m)
         , params(params.ngram_simple)
         , config(config)
+        , rank(params.ngram_simple_rank)
         , adaptive(params.ngram_simple_adaptive ? n_seq : 0)
+        , retry(params.ngram_simple_adaptive && params.ngram_simple_retry ? n_seq : 0)
     {
         SPC_TRC("%s", "adding speculative implementation 'ngram-simple'\n");
         SPC_TRC("- size_n=%d, size_m=%d, min_hits=%d\n",
@@ -2563,9 +2571,12 @@ struct common_speculative_impl_ngram_simple : public common_speculative_impl {
             }
 
             auto cfg = config;
+            int ceiling = 0;
             if (!adaptive.empty()) {
                 auto & policy = adaptive[seq_id];
                 const int remaining = dp.n_max < 0 ? config.size_mgram : dp.n_max;
+                ceiling = std::min({(int) config.size_mgram, remaining,
+                    dp.ngram_wide_alone ? common_ngram_adaptive::widths.back() : common_ngram_adaptive::normal_cap});
                 const int width = policy.probe_limit(config.size_mgram, remaining, dp.ngram_wide_alone);
                 if (width < config.size_ngram) {
                     policy.miss();
@@ -2575,7 +2586,11 @@ struct common_speculative_impl_ngram_simple : public common_speculative_impl {
             }
             int match = 0;
             const bool wide_probe = !adaptive.empty() && cfg.size_mgram > common_ngram_adaptive::normal_cap;
-            *dp.result = common_ngram_simple_draft(cfg, *dp.prompt, dp.id_last, wide_probe ? &match : nullptr);
+            *dp.result = common_ngram_simple_draft(cfg, *dp.prompt, dp.id_last,
+                    wide_probe || !retry.empty() ? &match : nullptr, rank);
+            if (!retry.empty()) {
+                retry[seq_id] = {match, ceiling};
+            }
             if (wide_probe) {
                 dp.result->resize(common_ngram_adaptive::fit_wide(dp.result->size(), match));
             }
@@ -2587,7 +2602,8 @@ struct common_speculative_impl_ngram_simple : public common_speculative_impl {
 
     void observe(llama_seq_id seq_id, int offered, int accepted, int64_t elapsed_us) override {
         if (!adaptive.empty()) {
-            adaptive[seq_id].observe(offered, accepted, elapsed_us);
+            const retry_observation obs = retry.empty() ? retry_observation{} : retry[seq_id];
+            adaptive[seq_id].observe(offered, accepted, elapsed_us, obs.match, obs.ceiling);
         }
     }
 

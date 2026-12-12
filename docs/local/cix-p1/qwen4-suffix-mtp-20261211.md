@@ -2,15 +2,80 @@
 
 Adaptive suffix drafting with MTP fallback is live on cix-acpi. It raised pooled Qwen4 decode from 15.04 to 17.37 tok/s (+15.5%) across two complete tool-and-edit sessions. The fixed 8- and 12-token profiles remain available.
 
+## Production default: ranked suffix lookup
+
+The [ranked profile](qwen4-suffix-mtp-adaptive-wide127-ranked.args) enables `--spec-ngram-simple-rank` with the existing adaptive cap of 127 and MTP1 fallback. Blocked-rung retry is off. This is the CIX service default, not a change to the generic `llama-server` defaults or to Strata. The service drop-in pins both the executable and its shared libraries under `~/.local/lib/llama-qwen4/5fd1bc2-adaptive-wide127-ranked/bin`. The runtime is `5fd1bc2bb` with the adaptive, wide and ranking/retry source patches (`782255254`, `97d9e8bc1` and `5f4049c10`), not a wholesale upgrade to main. It retains the existing embedded UI assets.
+
+The release check compared ranking off and on with that same AArch64 binary in both orders, with one profiled pair and one unprofiled pair. Each arm ran a warm group of two parsed whole-file writes and two targeted edits, followed by one of the writes on its own. The fixtures differed from the first inventory screen. Tests used four 8K slots on CIX's spare cores (CPUs 2-5), the deployed weights, Q8_0 KV, MTP1 and Pi-LoRA at scale 1. All 20 parsed argument and AST checks passed, output lengths matched, and each timed request reused all but four prompt tokens. Native token IDs were not compared in this follow-up. At peak the host reached 49 C and had at least 50,915,604 KiB of available RAM.
+
+| Pooled decode tok/s, first token excluded | Unranked | Ranked | Change |
+|---|---:|---:|---:|
+| Single warm write | 9.07 | 11.82 | +30.4% |
+| Writes in the four-request mix | 3.93 | 4.54 | +15.5% |
+| All four concurrent requests | 3.11 | 3.26 | +4.8% |
+| Short edits in the four-request mix | 1.40 | 1.23 | -12.0% |
+
+The concurrent mix improved in both pairs (+7.2% with profiling and +2.6% without); these are pooled request decode rates, not server-wide throughput. In the profiled pair, concurrent write replays fell from 28 to nine and their replay rows from 98 to 47. The short edits kept the same draft and replay counts in that pair, but the shared verifier batch averaged 21.9 rows at their sampling points instead of 19.4. The resulting latency trade-off is real on this mix; the isolated edit in the first screen was flat. The next comparison for latency-sensitive traffic is a staggered mix with short edits arriving during writes, on the production cores.
+
+Perf at 79 Hz estimated 1,153 to 1,057 user CPU seconds (-8.3%), including model startup and prompt warm-up, with no lost samples. The largest costs remained Q8_0 dot products, tiled i8mm and IQ4_XS dot products. The largest tiled i8mm symbol rose from about 77.7 to 78.8 sampled CPU seconds while total CPU fell. Glibc `libmemusage` counted 6.354M to 6.238M allocations (-1.8%), 8.207 to 7.932 GB of allocation traffic (-3.4%) and a flat 2.816 GB tracked peak. The allocation counts do not include mmapped model weights. The improvement comes from reducing repeated verification, not changing the kernels or weakening the target checks.
+
+An isolated ranked run retrieved a key from an 18,845-token prompt and returned it again with 18,841 cached tokens. This was a correctness and cache-reuse check, not a deep-context speed comparison or a full 131K fill. After the idle restart on cix-acpi, the executable and all seven mapped runtime libraries came from the ranked bundle. The live service retained four 131072-token slots and passed LAN health, the embedded UI, an exact parsed `read` call and streamed arithmetic with `[DONE]`. The first restart was rolled back when the SSE test script did not handle a null content delta; the corrected check passed against both the restored service and the ranked service.
+
+See the [service runbook](qwen4-service-runbook.md#roll-back) for the exact previous cap-127 drop-in. The [unranked profile](qwen4-suffix-mtp-adaptive-wide127.args) remains the comparison and rollback configuration.
+
+### Speed against llama.cpp without suffix lookup
+
+The production policy decoded a warm, copy-heavy JSON edit **47.0% faster than target-only llama.cpp and 26.3% faster than MTP alone** in a matched CIX check on 12 December 2026. All three arms used the installed ranked bundle, so this measures drafting policy on the same tuned fork. It is not a comparison with an unmodified upstream build, and the gain does not include prefill.
+
+| Pooled decode tok/s, first token excluded | No speculation | MTP1 only | Ranked suffix + MTP1 |
+|---|---:|---:|---:|
+| Nine-record JSON edit, one field changed | 8.92 | 10.38 | 13.11 |
+| Low-overlap arithmetic JSON | 9.00 | 10.26 | 10.24 |
+
+The arms ran in order none/MTP1/ranked, then ranked/MTP1/none. All used one 8K slot on CIX cores 2-5, the deployed Qwen4 UD-IQ4_XS weights, Q8_0 KV, Pi-LoRA at scale 1, and greedy sampling. The target-only arm used `--spec-type none` with no draft model; MTP1 used `--spec-type draft-mtp` with the deployed Q8_0 head and a one-token draft. Ranking used the live flags above. All 12 JSON checks passed, and the 346 native token IDs on each copy matched across all six runs. Every timed call reused all but four prompt tokens. Peak temperature was 50 C and minimum available RAM was 52,602,500 KiB. Production stayed idle, and process CPU sampling found no competing inference or benchmark job.
+
+The low-overlap result is essentially flat versus MTP1. It generated 26 tokens without speculation and 34 with MTP1, with equivalent JSON, so its higher per-token rate versus target-only did not make that request faster: decode took about 3.22 s with ranking versus 2.78 s without speculation. Use the copy result as a workload-specific estimate, alongside the concurrent mix and short-edit results above. No single speedup applies to all traffic.
+
 ## Opt-in 127-token ceiling
 
-The [wide profile](qwen4-suffix-mtp-adaptive-wide127.args) adds 63- and 127-token rungs to the 8/12/31 controller. Use the separate `~/.local/lib/llama-qwen4/5fd1bc2-adaptive-wide127/bin/llama-server` on cix-acpi, or build `llama-server` from this fork. Replace the existing suffix arguments with this profile; keep the Q8_0 MTP head and `--spec-draft-n-min 1 --spec-draft-n-max 1`. Run on loopback with isolated state for experiments. The live service still uses the original cap-31 bundle and profile.
+The [wide profile](qwen4-suffix-mtp-adaptive-wide127.args) adds 63- and 127-token rungs to the 8/12/31 controller. Use the separate `~/.local/lib/llama-qwen4/5fd1bc2-adaptive-wide127/bin/llama-server` on cix-acpi, or build `llama-server` from this fork. Replace the existing suffix arguments with this profile; keep the Q8_0 MTP head and `--spec-draft-n-min 1 --spec-draft-n-max 1`. Run on loopback with isolated state for experiments. This was the first cap-127 deployment; the ranked profile above supersedes it. The original bundle and drop-in remain available for rollback.
 
-The controller can go above 31 only while one request is processing. It checks for a full continuation and at least 16 matching tokens for 63 drafts or 32 for 127. The target verifies every draft. The controller reuses the original-window replay accounting, checks measured verify cost and drops back on a miss or rejection. The simple matcher still tests one matching position; the separate indexed alternative was slower on the earlier mixed workload.
+The controller can go above 31 only while one request is processing. It checks for a full continuation and at least 16 matching tokens for 63 drafts or 32 for 127. The target verifies every draft. The controller reuses the original-window replay accounting, checks measured verify cost and drops back on a miss or rejection. By default the simple matcher tests one matching position; the separate indexed alternative was slower on the earlier mixed workload.
 
 In one matched, single-slot, greedy 48-entry Python rename on the native `5fd1bc2bb` backport, both caps produced the expected edit and the same 1,281 token IDs from a 1,330-token prompt. Decode rose from 21.20 tok/s at cap 31 to 23.54 at cap 127 (+11.1%, first token excluded); prefill was 28.68 and 28.58 s respectively. The wider arm committed one 63-token proposal and three full 127-token proposals. It ran first. Both runs sampled 49 C after generation. An earlier longer copy hit the client deadline without a scored result. The production process exited cleanly during that earlier attempt; the cause was not established. The shorter pair thawed the replacement process without changing its PID, and all four 131K slots returned healthy.
 
 The native controller CTest passed, including clipping, contention, cost backoff and fallback. The copy pair establishes reachability, not a gain on held-out tool sessions or concurrent workloads. The wider rungs have no CPU/heap qualification for promotion.
+
+## Ranking suffix matches and retrying a blocked width
+
+The cap-127 controller stopped at 12 drafts on a captured Pi `write`: the newest six-token match led to a wrong next token, while an older match shared 16 tokens of preceding context. The failed probe's timing estimate then blocked promotion after another 22 full eight-token accepts. The older match's 127-token forward agreement was established in replay; it was not information the matcher could see at the time.
+
+Two independent server flags leave the default unchanged:
+
+* `--spec-ngram-simple-rank` prefers the longest backwards match among up to 16 recent candidates within 4,096 positions of the newest match. It inspects at most 128 tokens backwards per candidate, keeps the newest on ties and only copies tokens already in history.
+* `--spec-ngram-simple-retry` requires adaptive mode. Two consecutive full accepts on strong matches let the controller retry a timing-blocked rung once per request per rung, subject to the same width, row and single-active guards. A full-width retry replaces the old timing sample; normal rejection, replay accounting and MTP fallback still apply.
+
+On 12 December 2026 a single GCC 14.2 AArch64 candidate based on `d012775f9` ran baseline/ranking/retry/both and the reverse order, on CIX cores 2-5. Every arm used one 8K slot, cap 127, Qwen4-35B-A3B UD-IQ4_XS, Q8_0 KV, MTP1 and Pi-LoRA at scale 1. Each arm replayed a reconstructed Pi history (a targeted Python `edit` and a near-verbatim nine-row inventory `write` with one stock change), plus a low-overlap arithmetic JSON request. Prompts reused all but four tokens. All 24 timed responses passed the tool-argument, Python AST or JSON checks and matched the baseline's native greedy token stream for their fixture. Two separate OpenAI-compatible edit calls also returned the exact parsed arguments. Tool results were inert; this was not a full agent session. Peak temperature was 50 C and minimum available RAM was 52,677,184 KiB.
+
+| Pooled decode tok/s, first token excluded | Baseline | Ranking | Retry | Both |
+|---|---:|---:|---:|---:|
+| All requests | 9.45 | 10.75 | 9.41 | 10.12 |
+| Whole-file write | 9.83 | 11.72 | 9.78 | 10.82 |
+| Targeted edit | 7.26 | 7.25 | 7.26 | 7.17 |
+| Low-overlap JSON | 10.99 | 11.00 | 10.98 | 10.98 |
+
+Ranking gained 13.75% overall and 19.27% on the write without going beyond 12. It reduced initial verifier rows from 371 to 341 and replay rows from 58 to 25, with 12 checkpoint restores falling to five. Retry alone spent its extra 12-token offer on a miss in both rounds. Together the flags accepted full 12-, 31- and 63-token windows, then 91 of 127. That 127-token probe contributed to 119 replay rows per write, taking total target verification to 28.77 s versus 26.43 s with ranking alone. A wider offer is not necessarily a faster one.
+
+A separate profiled write pair reproduced the same token IDs and cut warm decode from 32.33 to 27.03 s. Perf at 79 Hz estimated 308.1 to 287.8 user CPU seconds (-6.6%), including startup and prompt warm-up, with no lost samples. Q8_0 dots dominated at 25.35% and 25.16%, followed by tiled i8mm and IQ4_XS dots. One i8mm tile rose from roughly 13.1 to 13.4 sampled CPU seconds while total CPU fell. The timed ranking scan added about 0.06 ms across the entire write; the gain came from less target and replay work, not faster kernels. Glibc `libmemusage` counted 5,016,325 to 4,999,219 allocation calls (-0.34%) and 2.702 to 2.648 GB of allocation traffic (-2.0%), with an unchanged 1.191 GB tracked heap peak. This counts malloc, calloc and realloc, not mmapped model weights or total RSS; it does not attribute allocations to call stacks.
+
+Ranking alone was the candidate selected for the release checks above. Retry remains an experiment. Native CTest and UBSan cover false matches, scan bounds, stale-rate recovery, rejection, clipping and the wide contention guard. Raw profiling data and trial builds were removed after analysis.
+
+| Prior feature and source | Status and implementation | Evidence |
+|---|---|---|
+| Newest-first simple scan (`common/ngram-map.cpp`) | Adapted with bounded ranking and unchanged default | Matcher tests and same-binary four-arm screen |
+| Adaptive ladder and original-window feedback (`common/ngram-adaptive.h`, `tools/server/server-context.cpp`) | Adapted with bounded retrial; verification and feedback path unchanged | Controller tests and traced 12/31/63/127 offers |
+| MTP fallback and prompt reuse (`common/speculative.cpp`, server cache) | Applied unchanged | Edit and JSON controls, MTP proposals, cache counters |
+| Indexed `ngram-map-k` | Deferred after the prior mixed-workload regression | Earlier indexed comparison; not part of this matrix |
 
 ## Adaptive drafts for tool-and-edit sessions
 
@@ -34,7 +99,7 @@ Adaptive won both complete sessions (+12.6% and +18.2% over fixed 8). The pooled
 
 One matched four-slot run per arm passed all 16 tool-call and JSON checks. Both arms reused 235 prompt tokens per edit. Pooled decode was 5.24 versus 5.36 tok/s (+2.4%), using the same sum-of-decode-times metric as the single-slot trials. The four short JSON edits fell from 6.03 to 5.62 tok/s (-6.7%); opening tool calls were faster in this pair, with different batch overlap despite matching output lengths and semantics. Peak RSS rose by 277 MiB to 32.45 GiB. An earlier four-slot run with larger JSON fixtures hit its 110-second client deadline before completing the edits. These checks cover concurrent short requests on four configured 131,072-token slots; they did not fill those slots or establish a concurrent throughput gain beyond this pair.
 
-The live `llama-qwen4-cix-p1.service` uses the pinned `~/.local/lib/llama-qwen4/5fd1bc2-adaptive-suffix/bin` bundle. The old bundle remains at `~/.local/lib/llama-qwen4/current` (`5fd1bc2`). At promotion, the installed binary and library mappings, LAN UI, four concurrent tool-and-JSON dialogues, prompt reuse, and SSE arithmetic passed. The model, Pi-LoRA scale, MTP head, Q8_0 KV and four-slot configuration are unchanged.
+The original cap-31 promotion pinned `~/.local/lib/llama-qwen4/5fd1bc2-adaptive-suffix/bin`. That promotion passed binary and library mapping checks, LAN UI, four concurrent tool-and-JSON dialogues, prompt reuse, and SSE arithmetic. To restore cap 31 from the current cap-127 deployment, use `pi-lora.before-wide127.conf` from the rollback directory below; it restores both the executable and library path. The model, Pi-LoRA scale, MTP head, Q8_0 KV and four-slot configuration are unchanged.
 
 To restore the exact fixed 6/8 setup on cix-acpi, wait until all four LAN `/slots` entries report `is_processing: false`, then run:
 

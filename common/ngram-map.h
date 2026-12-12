@@ -29,7 +29,7 @@ struct common_ngram_simple_config {
 // Searches for a n-gram in the history and checks whether a draft sequence should be generated.
 llama_tokens common_ngram_simple_draft(
         const common_ngram_simple_config & config,
-        const llama_tokens & tokens, llama_token sampled, int * matched = nullptr);
+        const llama_tokens & tokens, llama_token sampled, int * matched = nullptr, bool rank = false);
 
 
 // n-gram map

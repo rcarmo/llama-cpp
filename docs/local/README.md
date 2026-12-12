@@ -6,7 +6,7 @@ Host-specific experiments and retained operating notes are under `docs/local/`. 
 
 **Sigma status, 25 November 2026:** Inkling 2 Mini is the active CPU service. Bonsai 2.5 PTQ1 is experimental and undeployed. See [current operating status](intel-i5-1340p/sigma-model-serving.md) and [Bonsai 2.5 CPU/Iris Xe evidence](../../benchmarks/intel-1340p/bonsai25-ptq1-20261125/README.md).
 
-**CIX P1 status, 8 December 2026:** Qwen4-35B-A3B UD-IQ4_XS with Q8_0 MTP serves the Web UI on port 9931 with four 128K slots, CPU-only on the eight A720 cores, at a 12.542 tok/s fixed-request median and about 43 tok/s prompt processing, from the enabled user unit `llama-qwen4-cix-p1.service` (runtime `5fd1bc2`). See the [service runbook](cix-p1/qwen4-service-runbook.md), the [CPU kernel report](cix-p1/qwen4-cpu-kernels-20261207.md) and the [DFlash2 report](cix-p1/qwen4-dflash2-20261208.md).
+**CIX P1 status, 12 December 2026:** Qwen4-35B-A3B UD-IQ4_XS serves port 9931 on eight Cortex-A720 cores with four 131072-token slots. [Ranked adaptive suffix lookup](cix-p1/qwen4-suffix-mtp-20261211.md#production-default-ranked-suffix-lookup) is the default with cap 127 and Q8_0 MTP1 fallback. See the [service runbook](cix-p1/qwen4-service-runbook.md).
 
 ## Web UI build default
 
