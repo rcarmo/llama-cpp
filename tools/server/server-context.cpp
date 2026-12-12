@@ -1274,7 +1274,11 @@ private:
         const auto * device_name = "Vulkan0";
         auto * dev = ggml_backend_dev_by_name(device_name);
         auto * cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
-        if (p.hostnames != std::vector<std::string>{"127.0.0.1"} || p.port != 18112 || p.n_parallel != 1 ||
+        const bool loopback = p.hostnames == std::vector<std::string>{"127.0.0.1"} && p.port == 18112;
+        const bool sigma_lan = env_truthy("LLAMA_SIGMA_GPU_PREFILL_LIVE") &&
+            p.hostnames == std::vector<std::string>{"192.168.1.70"} && p.port == 11434 &&
+            !getenv("LLAMA_SIGMA_TEST_PAUSE_HANDOFF") && !getenv("LLAMA_SIGMA_TEST_FAIL_HANDOFF");
+        if ((!loopback && !sigma_lan) || p.n_parallel != 1 ||
             !dev || !cpu || !strstr(ggml_backend_dev_description(dev), "Iris(R) Xe") ||
             strcmp(arch, "qwen4exp") != 0 || llama_model_n_layer(model_tgt) != 40 ||
             llama_model_n_layer_nextn(model_tgt) != 1 || llama_n_ctx(ctx_tgt) != 4096 ||
@@ -1293,7 +1297,7 @@ private:
             ctx_tgt_seq_rm_type != COMMON_CONTEXT_SEQ_RM_TYPE_RS || ctx_dft_seq_rm_type != COMMON_CONTEXT_SEQ_RM_TYPE_PART ||
             getenv("GGML_VK_IQ_ROUTED_Q8_K") || getenv("GGML_VK_IQ2_X86_ORDER") ||
             getenv("GGML_VK_SWIGLU_X86_ORDER") || getenv("GGML_VK_ROUTER_X86_NORM")) {
-            SRV_ERR("%s", "Sigma GPU prefill requires the checked Iris Xe, Qwen4, CPU MTP1 and loopback configuration\n");
+            SRV_ERR("%s", "Sigma GPU prefill requires the checked Iris Xe, Qwen4, CPU MTP1 and listener configuration\n");
             return false;
         }
 
