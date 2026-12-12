@@ -803,6 +803,7 @@ struct vk_device_struct {
     bool ptq1_mmvq {};
     bool ptq1_mmq_f32_acc {};
     bool iq_routed_q8_k {};
+    bool iq2_x86_order {};
 
     bool subgroup_size_control;
     uint32_t subgroup_min_size;
@@ -888,6 +889,8 @@ struct vk_device_struct {
     vk_pipeline pipeline_mul_mat_scale_f32;
     vk_pipeline pipeline_quantize_q8_1_x4;
     vk_pipeline pipeline_roundtrip_q8_k;
+    vk_pipeline pipeline_iq2_q8_k_prep;
+    vk_pipeline pipeline_iq2_q8_k_routed;
 
     vk_pipeline pipeline_dequant[GGML_TYPE_COUNT];
     vk_pipeline pipeline_dequant_transpose[GGML_TYPE_COUNT]; // fused dequant+transpose for FA quant-KV

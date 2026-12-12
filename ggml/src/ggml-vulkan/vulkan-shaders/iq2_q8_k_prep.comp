@@ -1,0 +1,53 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(binding=0, std430) readonly buffer A { vec4 src[]; };
+layout(binding=1, std430) readonly buffer I { int ids[]; };
+layout(binding=2, std430) writeonly buffer D { uint packed[]; };
+layout(push_constant) uniform Params { uint tokens; uint id_stride; uint id_offset; } p;
+shared float peaks[64];
+shared uint indices[64];
+void main() {
+    uint lane=gl_LocalInvocationID.x, block=gl_WorkGroupID.x;
+    uint blocks=p.tokens*8u;
+    if (block>=blocks) {
+        int expert=int((block-blocks)*64u+lane);
+        uint count=0u;
+        for (uint t=0u;t<p.tokens;++t) {
+            for (uint slot=0u;slot<8u;++slot) count+=uint(ids[p.id_offset+t*p.id_stride+slot]==expert);
+        }
+        packed[blocks*65u+uint(expert)]=count;
+        return;
+    }
+    vec4 v=src[block*64u+lane];
+    uint index=lane*4u;
+    float peak=v[0];
+    for (uint j=1u;j<4u;++j) {
+        if (abs(v[j])>abs(peak)) { peak=v[j]; index=lane*4u+j; }
+    }
+    peaks[lane]=peak; indices[lane]=index;
+    barrier();
+    // Ties use the first signed extremum, as in quantize_row_q8_K_ref.
+    for (uint stride=32u;stride>0u;stride>>=1u) {
+        if (lane<stride) {
+            float other=peaks[lane+stride];
+            uint other_idx=indices[lane+stride];
+            if (abs(other)>abs(peaks[lane]) || (abs(other)==abs(peaks[lane]) && other_idx<indices[lane])) {
+                peaks[lane]=other; indices[lane]=other_idx;
+            }
+        }
+        barrier();
+    }
+    float max_val=peaks[0];
+    uint bits=0u;
+    if (max_val==0.0) {
+        if (lane==0u) packed[block*65u]=0u;
+    } else {
+        precise float inv=-127.0/max_val;
+        precise float scale=1.0/inv;
+        precise vec4 scaled=v*inv;
+        ivec4 q=ivec4(min(roundEven(scaled),vec4(127.0)));
+        for (uint j=0u;j<4u;++j) bits|=(uint(q[j])&255u)<<(j*8u);
+        if (lane==0u) packed[block*65u]=floatBitsToUint(scale);
+    }
+    packed[block*65u+1u+lane]=bits;
+}

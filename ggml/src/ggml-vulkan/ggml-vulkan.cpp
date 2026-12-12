@@ -3907,6 +3907,13 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
     }
     ggml_vk_create_pipeline(device, device->pipeline_fa_kv_rows_copy, "fa_kv_rows_copy", fa_kv_rows_copy_len, fa_kv_rows_copy_data, "main", 3, 5 * sizeof(uint32_t), {256 * 8, 1, 1}, {}, 1);
 
+    if (device->iq2_x86_order) {
+        ggml_vk_create_pipeline(device, device->pipeline_iq2_q8_k_prep, "iq2_q8_k_prep", iq2_q8_k_prep_len, iq2_q8_k_prep_data,
+            "main", 3, 3*sizeof(uint32_t), {1, 1, 1}, {}, 1);
+        ggml_vk_create_pipeline(device, device->pipeline_iq2_q8_k_routed, "iq2_q8_k_routed", iq2_q8_k_routed_len, iq2_q8_k_routed_data,
+            "main", 4, 4*sizeof(uint32_t), {32, 1, 1}, {}, 1);
+    }
+
     if (device->iq_routed_q8_k) {
         ggml_vk_create_pipeline(device, device->pipeline_roundtrip_q8_k, "roundtrip_q8_k", roundtrip_q8_k_len, roundtrip_q8_k_data,
             "main", 2, sizeof(uint32_t), {1, 1, 1}, {}, 1);
@@ -5919,6 +5926,11 @@ vk_device ggml_vk_get_device(size_t idx) {
         device->iq_routed_q8_k = getenv("GGML_VK_IQ_ROUTED_Q8_K") != nullptr &&
                                  device->vendor_id == VK_VENDOR_ID_INTEL && device->uma &&
                                  !device->coopmat_support && !device->coopmat2;
+
+#if defined(__x86_64__) || defined(_M_X64)
+        const char * iq2_x86_order = getenv("GGML_VK_IQ2_X86_ORDER");
+        device->iq2_x86_order = device->iq_routed_q8_k && device->fp16 && iq2_x86_order && strcmp(iq2_x86_order, "1") == 0;
+#endif
 
         ggml_vk_load_shaders(device);
 
@@ -9388,6 +9400,56 @@ bool ggml_vk_use_mul_mat_vec_id(const struct ggml_cgraph * cgraph, int node_idx)
     return ggml_vk_use_mul_mat_vec_id(cgraph->nodes[node_idx]);
 }
 
+// Experimental reproduction of the frozen x86 CPU dispatch, including its per-expert cutoff.
+static bool ggml_vk_try_iq2_x86_order(ggml_backend_vk_context * ctx, vk_context & subctx, ggml_tensor * dst) {
+    if (!ctx->device->iq2_x86_order) {
+        return false;
+    }
+    const ggml_tensor * w = dst->src[0];
+    const ggml_tensor * x = dst->src[1];
+    const ggml_tensor * ids = dst->src[2];
+    if (w->type != GGML_TYPE_IQ2_XXS || w->ne[0] != 2048 || w->ne[1] != 512 || w->ne[2] != 256 ||
+        x->type != GGML_TYPE_F32 || x->ne[1] != 1 || ids->ne[0] != 8 || ids->ne[1] < 32 || ids->ne[1] > 512 ||
+        !ggml_is_contiguous(w) || !ggml_is_contiguous(x) || !ggml_is_contiguous(dst) || ids->nb[0] != sizeof(int32_t) ||
+        dst->src[3] || dst->src[4] || ggml_prec_get_acc(dst) != GGML_PREC_UNDEFINED ||
+        ggml_prec_get_src(dst, 1) != GGML_PREC_UNDEFINED || get_misalign_bytes(ctx, w) != 0 ||
+        get_misalign_bytes(ctx, x) != 0 || get_misalign_bytes(ctx, dst) != 0) {
+        return false;
+    }
+    const uint32_t tokens = ids->ne[1];
+    auto wb = ggml_vk_tensor_subbuffer(ctx, w);
+    auto xb = ggml_vk_tensor_subbuffer(ctx, x);
+    auto ib = ggml_vk_tensor_subbuffer(ctx, ids, true);
+    auto db = ggml_vk_tensor_subbuffer(ctx, dst);
+    const uint64_t bytes = (tokens*8*65 + 256)*sizeof(uint32_t);
+    const uint64_t limit = ctx->device->properties.limits.maxStorageBufferRange;
+    if (std::max({wb.size, xb.size, ib.size, db.size, bytes}) > limit) {
+        return false;
+    }
+    if (ctx->prealloc_size_y < bytes) {
+        ctx->prealloc_size_y = bytes;
+        ggml_vk_preallocate_buffers(ctx, subctx);
+    }
+    auto & prep = ctx->device->pipeline_iq2_q8_k_prep;
+    auto & dot = ctx->device->pipeline_iq2_q8_k_routed;
+    ggml_pipeline_request_descriptor_sets(ctx, prep, 1);
+    ggml_pipeline_request_descriptor_sets(ctx, dot, 1);
+    const uint32_t stride = ids->nb[1]/sizeof(int32_t);
+    const uint32_t offset = get_misalign_bytes(ctx, ids)/sizeof(int32_t);
+    const vk_subbuffer packed{ctx->prealloc_y, 0, bytes};
+    ggml_vk_sync_buffers(ctx, subctx);
+    ggml_vk_dispatch_pipeline(ctx, subctx, prep, {xb, ib, packed},
+        std::array<uint32_t, 3>{tokens, stride, offset}, {tokens*8+4, 1, 1});
+    ggml_vk_sync_buffers(ctx, subctx);
+    ggml_vk_dispatch_pipeline(ctx, subctx, dot, {wb, packed, ib, db},
+        std::array<uint32_t, 4>{tokens, stride, offset, 8}, {512, tokens*8, 1});
+    ctx->prealloc_y_last_pipeline_used = nullptr;
+    ctx->prealloc_y_last_tensor_used = nullptr;
+    ctx->prealloc_y_last_k_padded = false;
+    ctx->prealloc_y_need_sync = true;
+    return true;
+}
+
 void ggml_vk_mul_mat_id(ggml_backend_vk_context * ctx, vk_context& subctx, const struct ggml_cgraph * cgraph, int node_idx) {
     ggml_tensor * dst = cgraph->nodes[node_idx];
     ggml_tensor * src0 = dst->src[0];
@@ -9398,7 +9460,7 @@ void ggml_vk_mul_mat_id(ggml_backend_vk_context * ctx, vk_context& subctx, const
     if (ggml_vk_use_mul_mat_vec_id(cgraph, node_idx)) {
         ggml_vk_mul_mat_vec_id_q_f16(ctx, subctx, cgraph, node_idx);
         folded = ggml_vk_mat_vec_folds_weight_scale(dst->src[3]);
-    } else {
+    } else if (!ggml_vk_try_iq2_x86_order(ctx, subctx, dst)) {
         ggml_vk_mul_mat_id_q_f16(ctx, subctx, src0, src1, src2, dst);
     }
 
