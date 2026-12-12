@@ -9481,11 +9481,25 @@ void ggml_vk_mul_mat_id(ggml_backend_vk_context * ctx, vk_context& subctx, const
     ggml_tensor * src2 = dst->src[2];
     VK_LOG_DEBUG("ggml_vk_mul_mat_id(" << src0 << ", " << src1 << ", " << src2 << ", " << dst << ")");
     bool folded = false;
+    const char * path;
     if (ggml_vk_use_mul_mat_vec_id(cgraph, node_idx)) {
         ggml_vk_mul_mat_vec_id_q_f16(ctx, subctx, cgraph, node_idx);
         folded = ggml_vk_mat_vec_folds_weight_scale(dst->src[3]);
-    } else if (!ggml_vk_try_iq_x86_order(ctx, subctx, dst)) {
+        path = "vec";
+    } else if (ggml_vk_try_iq_x86_order(ctx, subctx, dst)) {
+        path = "exact";
+    } else {
         ggml_vk_mul_mat_id_q_f16(ctx, subctx, src0, src1, src2, dst);
+        path = "fallback";
+    }
+    static const bool trace_routed = [] {
+        const char * value = getenv("GGML_VK_TRACE_ROUTED");
+        return value && strcmp(value, "1") == 0;
+    }();
+    if (trace_routed) {
+        GGML_LOG_INFO("vk_routed path=%s weight=%s op=%s type=%s m=%lld k=%lld rows=%lld tokens=%lld\n",
+            path, src0->name, dst->name, ggml_type_name(src0->type), (long long) src0->ne[1], (long long) src0->ne[0],
+            (long long) src1->ne[1], (long long) src2->ne[1]);
     }
 
     if (dst->src[3] != nullptr && !folded) {
