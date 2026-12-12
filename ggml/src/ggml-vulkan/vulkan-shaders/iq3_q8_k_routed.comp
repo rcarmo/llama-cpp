@@ -1,0 +1,54 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#define DATA_A_IQ3_S 1
+#include "types.glsl"
+layout(local_size_x=32) in;
+layout(binding=0,std430) readonly buffer W { uint16_t weights[]; };
+layout(binding=1,std430) readonly buffer X { uint acts[]; };
+layout(binding=2,std430) readonly buffer I { int ids[]; };
+layout(binding=3,std430) writeonly buffer Y { float output_values[]; };
+layout(push_constant) uniform Params { uint tokens; uint id_stride; uint id_offset; uint tiled_min_rows; } p;
+uint weight_byte(uint base, uint i) { return (uint(weights[base+i/2u])>>(8u*(i%2u)))&255u; }
+void main() {
+    uint m=gl_GlobalInvocationID.x, r=gl_GlobalInvocationID.y;
+    int expert=ids[p.id_offset+(r/8u)*p.id_stride+(r%8u)];
+    if (expert<0 || expert>=256) { output_values[r*2048u+m]=0.0; return; }
+    uint id=uint(expert), count=acts[p.tokens*16u*65u+id];
+    bool tiled=count>=p.tiled_min_rows;
+    precise float accum=0.0;
+    precise float lanes[8]=float[8](0,0,0,0,0,0,0,0);
+    for(uint k=0;k<2;++k) {
+        uint w=((id*2048u+m)*2u+k)*55u, x=(r*2u+k)*65u;
+        float dw=unpackHalf2x16(uint(weights[w])).x, dx=uintBitsToFloat(acts[x]);
+        int lane[8]=int[8](0,0,0,0,0,0,0,0);
+        for(uint s=0;s<8;++s) {
+            uint qh=weight_byte(w,66u+s), sc=weight_byte(w,106u+s/2u);
+            int scale=int(2u*((sc>>(4u*(s%2u)))&15u)+1u);
+            for(uint g=0;g<8;++g) {
+                uint code=weight_byte(w,2u+s*8u+g)|(((qh>>g)&1u)<<8u);
+                uint q=iq_grid[IQ3S_GRID_OFFSET/4u+code], signs=weight_byte(w,74u+s*4u+g/2u)>>(4u*(g%2u));
+                uint act=acts[x+1u+s*8u+g];
+                int sum=0;
+                for(uint j=0;j<4;++j) {
+                    int v=int((q>>(8u*j))&255u);
+                    if((signs&(1u<<j))!=0u) v=-v;
+                    sum+=v*bitfieldExtract(int(act),int(8u*j),8);
+                }
+                lane[g]+=sum*scale;
+            }
+        }
+        if(tiled) {
+            int s=0;for(uint j=0;j<8;++j)s+=lane[j];
+            precise float v=dw*float(s);
+            accum=fma(v,dx,accum);
+        } else {
+            precise float d=dw*dx;
+            for(uint j=0;j<8;++j) lanes[j]=fma(d,float(lane[j]),lanes[j]);
+        }
+    }
+    precise float a=lanes[0]+lanes[4], b=lanes[1]+lanes[5], c=lanes[2]+lanes[6], d=lanes[3]+lanes[7];
+    precise float result=(a+c)+(b+d);
+    output_values[r*2048u+m]=tiled?accum:result;
+}

@@ -4,7 +4,7 @@ layout(local_size_x = 64) in;
 layout(binding=0, std430) readonly buffer A { vec4 src[]; };
 layout(binding=1, std430) readonly buffer I { int ids[]; };
 layout(binding=2, std430) writeonly buffer D { uint packed[]; };
-layout(push_constant) uniform Params { uint tokens; uint id_stride; uint id_offset; } p;
+layout(push_constant) uniform Params { uint tokens; uint id_stride; uint id_offset; uint blocks_per_token; } p;
 shared float peaks[64];
 shared uint indices[64];
 // Vulkan float division need not round like x86 divss. Compute a rounded 24-bit
@@ -27,7 +27,7 @@ float div_rne(float a, float b) {
 
 void main() {
     uint lane=gl_LocalInvocationID.x, block=gl_WorkGroupID.x;
-    uint blocks=p.tokens*8u;
+    uint blocks=p.tokens*p.blocks_per_token;
     if (block>=blocks) {
         int expert=int((block-blocks)*64u+lane);
         uint count=0u;
