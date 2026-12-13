@@ -4519,6 +4519,13 @@ void ggml_cpu_init(void) {
         }
 #endif
 
+#if defined(__AVX2__)
+        {
+            const char * env = getenv("GGML_CPU_IQ3_S_GATHER");
+            ggml_cpu_set_iq3_s_gather(env != NULL && strcmp(env, "1") == 0);
+        }
+#endif
+
         is_first_call = false;
     }
 

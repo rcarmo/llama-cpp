@@ -22,6 +22,14 @@
 
 #define UNUSED GGML_UNUSED
 
+#if defined(__AVX2__)
+static bool ggml_cpu_iq3_s_gather_enabled = false;
+
+void ggml_cpu_set_iq3_s_gather(bool enabled) {
+    ggml_cpu_iq3_s_gather_enabled = enabled;
+}
+#endif
+
 // some compilers don't provide _mm256_set_m128i, e.g. gcc 7
 #define MM256_SET_M128I(a, b) _mm256_insertf128_si256(_mm256_castsi128_si256(b), (a), 1)
 
@@ -3731,17 +3739,22 @@ void ggml_vec_dot_iq3_s_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const vo
             idx.vec[0] = _mm256_or_si256(idx.vec[0], _mm256_cvtepi16_epi32(_mm256_castsi256_si128(idx_l)));
             idx.vec[1] = _mm256_or_si256(idx.vec[1], _mm256_cvtepi16_epi32(_mm256_extractf128_si256(idx_l, 1)));
 
-            // At leat on my CPU (Ryzen 7950X), using _mm256_i32gather_epi32 is slower than _mm256_set_epi32. Strange.
-            //const __m256i q2_1 = _mm256_i32gather_epi32((const int *)iq3s_grid, idx.vec[0], 4);
-            //const __m256i q2_2 = _mm256_i32gather_epi32((const int *)iq3s_grid, idx.vec[1], 4);
-            const __m256i q2_1 = _mm256_set_epi32(
+            // Gather is opt-in: it is faster on the retained Alder Lake profile and slower on the prior Ryzen host.
+            __m256i q2_1;
+            __m256i q2_2;
+            if (ggml_cpu_iq3_s_gather_enabled) {
+                q2_1 = _mm256_i32gather_epi32((const int *) iq3s_grid, idx.vec[0], 4);
+                q2_2 = _mm256_i32gather_epi32((const int *) iq3s_grid, idx.vec[1], 4);
+            } else {
+                q2_1 = _mm256_set_epi32(
                     iq3s_grid[idx.index[7]], iq3s_grid[idx.index[6]], iq3s_grid[idx.index[5]], iq3s_grid[idx.index[4]],
                     iq3s_grid[idx.index[3]], iq3s_grid[idx.index[2]], iq3s_grid[idx.index[1]], iq3s_grid[idx.index[0]]
-            );
-            const __m256i q2_2 = _mm256_set_epi32(
+                );
+                q2_2 = _mm256_set_epi32(
                     iq3s_grid[idx.index[15]], iq3s_grid[idx.index[14]], iq3s_grid[idx.index[13]], iq3s_grid[idx.index[12]],
                     iq3s_grid[idx.index[11]], iq3s_grid[idx.index[10]], iq3s_grid[idx.index[ 9]], iq3s_grid[idx.index[ 8]]
-            );
+                );
+            }
 
             __m256i aux256 = _mm256_set1_epi32(signs[0] | (signs[1] << 16));
             aux256 = _mm256_and_si256(_mm256_shuffle_epi8(aux256,mask1), mask2);
