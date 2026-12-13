@@ -8,6 +8,7 @@
 #include "ggml-cpu.h"
 #include "ggml-impl.h"
 #include "quants.h"
+#include "q5-pair.h"
 #include "q6-pair.h"
 #include "ggml-threading.h"
 #include "unary-ops.h"
@@ -80,6 +81,7 @@
 #define UNUSED GGML_UNUSED
 #define SWAP(x, y, T) do { T SWAP = x; (x) = y; (y) = SWAP; } while (0)
 
+static bool ggml_cpu_q5_pair_enabled = false;
 static bool ggml_cpu_q6_pair_enabled = false;
 #if defined(__AVX2__) && defined(__AVXVNNI__) && defined(__FMA__)
 static bool ggml_cpu_q8_projection_pair_enabled = false;
@@ -1531,6 +1533,22 @@ static void ggml_compute_forward_mul_mat_one_chunk(
         return;
     }
 #endif
+
+    if (ggml_cpu_q5_pair_enabled && !params->use_ref && type == GGML_TYPE_Q5_K &&
+        ggml_get_op_params_i32(dst, 0) != GGML_PREC_F32 &&
+        num_rows_per_vec_dot == 1 && vec_dot_type == GGML_TYPE_Q8_K && ne11 == 2 &&
+        ne02 == 1 && ne03 == 1 && ne12 == 1 && ne13 == 1 &&
+        ggml_is_contiguous(src0) && ggml_is_contiguous(dst)) {
+        for (int64_t row = ir0_start; row < ir0_end; row += 16) {
+            for (int64_t r = row; r < MIN(row + 16, ir0_end); r++) {
+                ggml_cpu_q5_pair(ne00, (float *) dst->data + r, ne0,
+                                (const block_q5_K *) ((const char *) src0->data + r * nb01),
+                                (const block_q8_K *) wdata,
+                                (const block_q8_K *) ((const char *) wdata + src1_col_stride));
+            }
+        }
+        return;
+    }
 
     if (ggml_cpu_q6_pair_enabled && !params->use_ref && type == GGML_TYPE_Q6_K &&
         ggml_get_op_params_i32(dst, 0) != GGML_PREC_F32 &&
@@ -4534,6 +4552,11 @@ void ggml_cpu_init(void) {
         {
             const char * env = getenv("GGML_CPU_DISABLE_FUSION");
             ggml_cpu_disable_fusion = (env != NULL && atoi(env) == 1);
+        }
+
+        {
+            const char * env = getenv("GGML_CPU_Q5_PAIR");
+            ggml_cpu_q5_pair_enabled = ggml_cpu_q5_pair_supported() && env != NULL && atoi(env) == 1;
         }
 
         {

@@ -385,6 +385,13 @@ if (TARGET ggml-cpu AND NOT GGML_BACKEND_DL)
         -DTEST_EXE=$<TARGET_FILE:test-q6-pair>
         -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}
         -P ${CMAKE_CURRENT_SOURCE_DIR}/test-q6-pair.cmake)
+    add_executable(test-q5-pair test-q5-pair.cpp)
+    target_include_directories(test-q5-pair PRIVATE ${PROJECT_SOURCE_DIR}/ggml/src)
+    target_link_libraries(test-q5-pair PRIVATE ggml ggml-cpu)
+    add_test(NAME test-q5-pair COMMAND ${CMAKE_COMMAND}
+        -DTEST_EXE=$<TARGET_FILE:test-q5-pair>
+        -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/test-q5-pair.cmake)
     add_executable(test-q8-pair2 test-q8-pair2.cpp)
     target_include_directories(test-q8-pair2 PRIVATE ${PROJECT_SOURCE_DIR}/ggml/src)
     target_link_libraries(test-q8-pair2 PRIVATE ggml ggml-cpu)
