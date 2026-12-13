@@ -75,12 +75,14 @@ struct common_speculative_draft_params {
     // the generated draft from the last _draft() call
     llama_tokens * result;
 
-    // candidate distribution per drafted token; set it to make draft-simple, draft-mtp and draft-dflash (DFlash2 only) sample
+    // candidate distribution per drafted token; set it to make draft-simple, draft-mtp and draft-dflash2 sample
     std::vector<std::vector<llama_token_data>> * result_q = nullptr;
 
     // the target's temp and seed, read only when the drafter samples probabilistically
     float    temp = 1.0f;
     uint32_t seed = LLAMA_DEFAULT_SEED;
+
+    bool ngram_wide_alone = false;
 };
 
 common_speculative_draft_params & common_speculative_get_draft_params(common_speculative * spec, llama_seq_id seq_id);
@@ -96,6 +98,9 @@ void common_speculative_draft(common_speculative * spec);
 
 // informs the speculative context that n_accepted tokens were accepted by the target model
 void common_speculative_accept(common_speculative * spec, llama_seq_id, uint16_t n_accepted);
+
+// Feedback from the original draft, after the server commits any checkpoint replay.
+void common_speculative_observe(common_speculative * spec, llama_seq_id, int offered, int accepted, int64_t elapsed_us);
 
 // Move a strict Qwen target+MTP pair and rebind the MTP controller atomically at the API level.
 bool common_speculative_handoff_cpu(

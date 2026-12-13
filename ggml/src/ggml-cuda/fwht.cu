@@ -34,7 +34,7 @@ __global__ void fwht_cuda(const T * src, float * dst, const int64_t n_rows, cons
 #pragma unroll
         for (int j = 0; j < el_w; j++) {
             const float val  = reg[j];
-            const float val2 = __shfl_xor_sync(0xFFFFFFFF, val, h, warp_size);
+            const float val2 = ggml_cuda_shfl_xor(val, h, warp_size);
 
             reg[j] = (lane & h) == 0 ? val + val2 : val2 - val;
         }
@@ -99,7 +99,7 @@ __global__ void fwht_cuda_block(const T * src, float * dst, const int64_t n_rows
 #pragma unroll
         for (int j = 0; j < NE; j++) {
             const float val  = reg[j];
-            const float val2 = __shfl_xor_sync(0xFFFFFFFF, val, h, warp_size);
+            const float val2 = ggml_cuda_shfl_xor(val, h, warp_size);
             reg[j] = (lane & h) == 0 ? val + val2 : val2 - val;
         }
     }
@@ -320,7 +320,7 @@ bool ggml_cuda_op_fwht_signed(ggml_backend_cuda_context & ctx, const ggml_tensor
     if (!ggml_is_contiguous(src) || !ggml_is_contiguous(dst) || !ggml_is_contiguous(signs) ||
         signs->type != GGML_TYPE_F32 || dst->type != GGML_TYPE_F32 || signs->ne[0] % n != 0) return false;
     const int64_t rows = ggml_nelements(src) / n;
-    const dim3 block_dims(ggml_cuda_get_physical_warp_size(), 4, 1);
+    const dim3 block_dims(ggml_cuda_info().devices[ctx.device].warp_size, 4, 1);
     const dim3 grid_dims((rows + 3) / 4, 1, 1);
     const ggml_cuda_kernel_launch_params params(grid_dims, block_dims, 0, ctx.stream());
     const float scale = 1 / sqrtf(n);

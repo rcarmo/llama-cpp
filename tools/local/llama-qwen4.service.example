@@ -1,0 +1,21 @@
+[Unit]
+Description=Qwen4-35B-A3B CUDA server and web UI
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+# Replace with the absolute checkout path for this host.
+WorkingDirectory=%h/src/llama-cpp
+EnvironmentFile=%h/.config/llama-cpp/qwen4.env
+ExecStart=%h/src/llama-cpp/tools/local/serve-qwen4.sh
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=45
+KillSignal=SIGINT
+StandardOutput=null
+StandardError=null
+UMask=0077
+
+[Install]
+WantedBy=default.target

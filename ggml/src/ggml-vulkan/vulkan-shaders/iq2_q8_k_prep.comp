@@ -1,0 +1,72 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+layout(local_size_x = 64) in;
+layout(binding=0, std430) readonly buffer A { vec4 src[]; };
+layout(binding=1, std430) readonly buffer I { int ids[]; };
+layout(binding=2, std430) writeonly buffer D { uint packed[]; };
+layout(push_constant) uniform Params { uint tokens; uint id_stride; uint id_offset; uint blocks_per_token; } p;
+shared float peaks[64];
+shared uint indices[64];
+// Vulkan float division need not round like x86 divss. Compute a rounded 24-bit
+// significand for the normal finite Q8_K scales from integer quotient/remainder.
+float div_rne(float a, float b) {
+    uint ia = floatBitsToUint(a), ib = floatBitsToUint(b);
+    int ea = int((ia >> 23u) & 255u), eb = int((ib >> 23u) & 255u);
+    uint ma = (ia & 0x7fffffu) | 0x800000u, mb = (ib & 0x7fffffu) | 0x800000u;
+    bool lower = ma < mb;
+    int e = ea - eb + 127 - int(lower);
+    if (ea == 0 || ea == 255 || eb == 0 || eb == 255 || e <= 0 || e >= 254) {
+        return a / b;
+    }
+    uint64_t numerator = uint64_t(ma) << (lower ? 24u : 23u);
+    uint m = uint(numerator / uint64_t(mb));
+    uint twice_rem = uint(numerator - uint64_t(m)*uint64_t(mb))*2u;
+    m += uint(twice_rem > mb || (twice_rem == mb && (m & 1u) != 0u));
+    return uintBitsToFloat(((ia ^ ib) & 0x80000000u) | ((uint(e-1) << 23u) + m));
+}
+
+void main() {
+    uint lane=gl_LocalInvocationID.x, block=gl_WorkGroupID.x;
+    uint blocks=p.tokens*p.blocks_per_token;
+    if (block>=blocks) {
+        int expert=int((block-blocks)*64u+lane);
+        uint count=0u;
+        for (uint t=0u;t<p.tokens;++t) {
+            for (uint slot=0u;slot<8u;++slot) count+=uint(ids[p.id_offset+t*p.id_stride+slot]==expert);
+        }
+        packed[blocks*65u+uint(expert)]=count;
+        return;
+    }
+    vec4 v=src[block*64u+lane];
+    uint index=lane*4u;
+    float peak=v[0];
+    for (uint j=1u;j<4u;++j) {
+        if (abs(v[j])>abs(peak)) { peak=v[j]; index=lane*4u+j; }
+    }
+    peaks[lane]=peak; indices[lane]=index;
+    barrier();
+    // Ties use the first signed extremum, as in quantize_row_q8_K_ref.
+    for (uint stride=32u;stride>0u;stride>>=1u) {
+        if (lane<stride) {
+            float other=peaks[lane+stride];
+            uint other_idx=indices[lane+stride];
+            if (abs(other)>abs(peaks[lane]) || (abs(other)==abs(peaks[lane]) && other_idx<indices[lane])) {
+                peaks[lane]=other; indices[lane]=other_idx;
+            }
+        }
+        barrier();
+    }
+    float max_val=peaks[0];
+    uint bits=0u;
+    if (max_val==0.0) {
+        if (lane==0u) packed[block*65u]=0u;
+    } else {
+        precise float inv=div_rne(-127.0,max_val);
+        precise float scale=div_rne(1.0,inv);
+        precise vec4 scaled=v*inv;
+        ivec4 q=ivec4(min(roundEven(scaled),vec4(127.0)));
+        for (uint j=0u;j<4u;++j) bits|=(uint(q[j])&255u)<<(j*8u);
+        if (lane==0u) packed[block*65u]=floatBitsToUint(scale);
+    }
+    packed[block*65u+1u+lane]=bits;
+}

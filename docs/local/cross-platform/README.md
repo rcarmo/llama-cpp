@@ -4,6 +4,8 @@ Some local work was never about one machine. These reports track scheduler behav
 
 ## Upstream integration
 
+* [4 December 2026 integration and Qwen4 qualification](upstream-sync-20261204.md) (benchmarked; publication held for an unresolved deep-decode outlier)
+
 * [23 October 2026 upstream merge](upstream-sync-20261023.md)
 
 ## Scheduling and memory placement

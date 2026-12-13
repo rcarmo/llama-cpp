@@ -5,6 +5,7 @@
 #include "ggml.h"
 
 #include <cstring>
+#include <cstdlib>
 
 #if defined(__AVX512VNNI__) || defined(__AVX2__) || defined(__AVX__)
 #include <immintrin.h>
@@ -404,6 +405,84 @@ static void tiled_run_microtile_avx2(const tiled_tile_src0 & src0, const tiled_t
     }
 }
 
+#if defined(__AVXVNNI__)
+static bool tiled_vnni_columns_enabled() {
+    static const bool enabled = [] {
+        const char * value = std::getenv("GGML_CPU_TILED_VNNI_COL");
+        return value && std::strcmp(value, "1") == 0;
+    }();
+    return enabled;
+}
+
+// Four output rows share each activation load. Each lane is one output column.
+template <int SUBBLK, bool HAS_MIN, int BIAS, int NK>
+static void tiled_run_microtile_vnni_columns(const tiled_tile_src0 & src0, const tiled_tile_src1 & src1,
+        int i0, int j0, int num_k, int slab, float * buf, int buf_stride) {
+    const int nk = NK ? NK : num_k;
+    const int sk = NK ? 0 : slab;
+    const int bs_stride = nk == 1 ? TILED_TILE_ROWS : TILED_MICRO;
+    constexpr int NB = TILED_TILE_K / SUBBLK;
+    constexpr int NG = SUBBLK / 4;
+    const int8_t * packed = src1.q + (j0 * nk + sk * TILED_MICRO) * TILED_TILE_K;
+    for (int j = 0; j < TILED_MICRO; j += 8) {
+        const __m256 dx = _mm256_load_ps(src1.d + sk*TILED_MICRO + j0 + j);
+        for (int i = 0; i < TILED_MICRO; i += 4) {
+            __m256i sums[4] = {}, mins[4] = {};
+            const uint8_t * w = src0.q + ((i0 + i)*nk + sk)*TILED_TILE_K;
+            const int scale_off = ((i0 + i)*nk + sk)*NB;
+            for (int s = 0; s < NB; ++s) {
+                __m256i dot[4] = {};
+                for (int g = 0; g < NG; ++g) {
+                    const int k = s*NG + g;
+                    const __m256i x = _mm256_load_si256((const __m256i *) (packed + k*TILED_MICRO*4 + j*4));
+                    for (int t = 0; t < 4; ++t) {
+                        int32_t bytes;
+                        std::memcpy(&bytes, w + t*nk*TILED_TILE_K + k*4, 4);
+                        dot[t] = _mm256_dpbusd_avx_epi32(dot[t], _mm256_set1_epi32(bytes), x);
+                    }
+                }
+                __m256i bs = {};
+                if constexpr (BIAS || HAS_MIN) {
+                    const int32_t * p = src1.bsums + (sk*TILED_MICRO + s*(SUBBLK/16))*bs_stride + j0 + j;
+                    bs = _mm256_load_si256((const __m256i *) p);
+                    if constexpr (SUBBLK == 32) {
+                        bs = _mm256_add_epi32(bs, _mm256_load_si256((const __m256i *) (p + bs_stride)));
+                    }
+                }
+                for (int t = 0; t < 4; ++t) {
+                    const int row = scale_off + t*nk*NB + s;
+                    if constexpr (BIAS) {
+                        dot[t] = _mm256_sub_epi32(dot[t], _mm256_mullo_epi32(bs, _mm256_set1_epi32(BIAS)));
+                    }
+                    sums[t] = _mm256_add_epi32(sums[t], _mm256_mullo_epi32(dot[t], _mm256_set1_epi32(src0.scales[row])));
+                    if constexpr (HAS_MIN) {
+                        mins[t] = _mm256_add_epi32(mins[t], _mm256_mullo_epi32(bs, _mm256_set1_epi32(src0.mins[row])));
+                    }
+                }
+            }
+            for (int t = 0; t < 4; ++t) {
+                const int ar = i0 + i + t;
+                const int row = sk*TILED_MICRO + ar;
+                __m256 v = _mm256_mul_ps(_mm256_set1_ps(src0.d[row]), _mm256_cvtepi32_ps(sums[t]));
+                float * out = buf + ar*buf_stride + j0 + j;
+                const __m256 acc = _mm256_loadu_ps(out);
+#if defined(__FMA__)
+                if constexpr (HAS_MIN) {
+                    v = _mm256_fnmadd_ps(_mm256_set1_ps(src0.dmin[row]), _mm256_cvtepi32_ps(mins[t]), v);
+                }
+                _mm256_storeu_ps(out, _mm256_fmadd_ps(v, dx, acc));
+#else
+                if constexpr (HAS_MIN) {
+                    v = _mm256_sub_ps(v, _mm256_mul_ps(_mm256_set1_ps(src0.dmin[row]), _mm256_cvtepi32_ps(mins[t])));
+                }
+                _mm256_storeu_ps(out, _mm256_add_ps(acc, _mm256_mul_ps(v, dx)));
+#endif
+            }
+        }
+    }
+}
+#endif
+
 #endif // __AVX2__
 
 #if defined(__AVX__) && !defined(__AVX2__)
@@ -655,6 +734,16 @@ void tiled_run_microtile(const tiled_tile_src0 & src0, const tiled_tile_src1 & s
         tiled_run_microtile_vnni<SUBBLK, HAS_MIN, BIAS, 0>(src0, src1, i0, j0, num_k, slab, buf, buf_stride);
     }
 #elif defined(__AVX2__)
+#if defined(__AVXVNNI__)
+    if (tiled_vnni_columns_enabled()) {
+        if (standard) {
+            tiled_run_microtile_vnni_columns<SUBBLK, HAS_MIN, BIAS, 1>(src0, src1, i0, j0, num_k, slab, buf, buf_stride);
+        } else {
+            tiled_run_microtile_vnni_columns<SUBBLK, HAS_MIN, BIAS, 0>(src0, src1, i0, j0, num_k, slab, buf, buf_stride);
+        }
+        return;
+    }
+#endif
     if (standard) {
         tiled_run_microtile_avx2<SUBBLK, HAS_MIN, BIAS, 1, ACTBIAS>(src0, src1, i0, j0, num_k, slab, buf, buf_stride);
     } else {
@@ -787,6 +876,33 @@ void tiled_repack_src1(tiled_tile_src1 * src1, int row0, int num_k, bool bias) {
 // act-bias: pre-bias the activation in place (+128) so the MAC's maddubs(q1b, w) sees unsigned bytes;
 // no transpose on AVX2 (natural layout). 16 rows x n_tiles*64 bytes, row r at base + r*row_stride
 void tiled_repack_src1(tiled_tile_src1 * src1, int row0, int num_k, bool bias) {
+#if defined(__AVXVNNI__)
+    if (tiled_vnni_columns_enabled()) {
+        // Stage the band before overwriting it: [slab][K/4][column][byte].
+        alignas(32) uint32_t packed[TILED_MICRO*TILED_TILE_K/4];
+        int8_t * band = src1->q + row0*num_k*TILED_TILE_K;
+        if (num_k == 1) {
+            for (int r = 0; r < TILED_MICRO; ++r) {
+                for (int k = 0; k < TILED_TILE_K/4; ++k) {
+                    std::memcpy(&packed[k*TILED_MICRO+r], band + r*TILED_TILE_K + k*4, 4);
+                }
+            }
+            std::memcpy(band, packed, sizeof(packed));
+        } else {
+            alignas(32) int8_t original[TILED_TILE_ROWS*TILED_TILE_K];
+            std::memcpy(original, band, num_k*sizeof(packed));
+            for (int slab = 0; slab < num_k; ++slab) {
+                for (int r = 0; r < TILED_MICRO; ++r) {
+                    for (int k = 0; k < TILED_TILE_K/4; ++k) {
+                        std::memcpy(&packed[k*TILED_MICRO+r], original + (r*num_k+slab)*TILED_TILE_K + k*4, 4);
+                    }
+                }
+                std::memcpy(band + slab*sizeof(packed), packed, sizeof(packed));
+            }
+        }
+        return;
+    }
+#endif
     if (!bias) {
         return;
     }
@@ -841,6 +957,11 @@ static int32_t tiled_byte_sum_16(const uint8_t * p) {
 template <int SUBBLK>
 void tiled_repack_src0(tiled_tile_src0 * tile, int n_rows, int num_k, int BIAS, bool corr) {
 #if defined(__AVX2__)
+#if defined(__AVXVNNI__) && !(defined(__AVX512VNNI__) && defined(__AVX512VL__) && defined(__AVX512DQ__))
+    if (tiled_vnni_columns_enabled()) {
+        return;
+    }
+#endif
     if (!corr) {
         return;
     }

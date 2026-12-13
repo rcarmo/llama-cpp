@@ -1,8 +1,24 @@
 #version 450
 
+#ifdef SWIGLU_X86_ORDER
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#include "swiglu_x86_math.glsl"
+#endif
+
 #include "glu_head.glsl"
 
 float op(float a, float b) {
+#ifdef SWIGLU_X86_ORDER
+    const uint gate = floatBitsToUint(a) & 0x7fffffffu;
+    const uint up = floatBitsToUint(b) & 0x7fffffffu;
+    // Restrict to the tested normal range. Exceptional inputs use stock arithmetic.
+    if (gate >= 0x21800000u && gate <= 0x41000000u && up >= 0x35800000u && up <= 0x49800000u) {
+        precise float e = x86_exp(0.0 - a);
+        precise float d = 1.0 + e;
+        precise float q = div_rne(a, d);
+        return q * b;
+    }
+#endif
     return a / (1.0f + exp(-a)) * b;
 }
 

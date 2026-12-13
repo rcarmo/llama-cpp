@@ -10,7 +10,8 @@ Permanent user service for Qwen4-35B-A3B UD-IQ4_XS with Q8_0 MTP on the CIX P1. 
 | Boot start | `WantedBy=default.target`, unit enabled, `loginctl` linger enabled for `me` |
 | Endpoint | `http://192.168.1.209:9931/` (Web UI), `/v1/...` OpenAI API, `/health` |
 | Model alias | `qwen4-35b-a3b-iq4-xs` (`qwen4-35b-a3b-q4-k-m` remains a compatibility alias) |
-| Runtime | `~/.local/lib/llama-qwen4/current` -> `5fd1bc2` (rollback: `08345f0`, then `37f8eda`) |
+| Live runtime | `~/.local/lib/llama-qwen4/5fd1bc2-adaptive-wide127-ranked/bin`, pinned by `pi-lora.conf` |
+| Suffix policy | [Ranked adaptive 8/12/31/63/127 with MTP1 fallback](qwen4-suffix-mtp-20261211.md#production-default-ranked-suffix-lookup); retry off |
 | Models | `~/models/Qwen4-35B-A3B-IQ4_XS/`, draft in `~/models/Qwen4-35B-A3B/` ([manifest](../../../benchmarks/cix-p1/qwen4-35b-a3b-hybrid-20261206/models.json)) |
 | Qualification | [service-qualification.json](../../../benchmarks/cix-p1/qwen4-cpu-kernels-20261207/service-qualification.json) (7 December), [previous](../../../benchmarks/cix-p1/qwen4-35b-a3b-hybrid-20261206/service-qualification.json) |
 | Pi provider | `local-qwen4/qwen4-35b-a3b-iq4-xs` in `~/.pi/agent/models.json` ([Register Pi](#register-pi)) |
@@ -19,7 +20,15 @@ The service listens on all interfaces with no API key, and CORS allows all origi
 
 ## Unit file
 
-This is the exact installed unit. The repository copy is authoritative.
+This is the base unit. The installed `~/.config/systemd/user/llama-qwen4-cix-p1.service.d/pi-lora.conf` resets `ExecStart` and pins `LD_LIBRARY_PATH` and the executable together to the ranked bundle. The drop-in keeps the model, threads, context and aliases below, enables Pi-LoRA at scale 1, and replaces the drafter options with:
+
+```sh
+--spec-type ngram-simple,draft-mtp --spec-ngram-simple-size-n 6 \
+  --spec-ngram-simple-size-m 127 --spec-ngram-simple-adaptive --spec-ngram-simple-rank \
+  --spec-draft-n-min 1 --spec-draft-n-max 1
+```
+
+Do not add `--spec-ngram-simple-retry` to the production command. Restart only when all four `/slots` entries are idle. Updating the `current` symlink does not change the pinned drop-in.
 
 ```ini
 [Unit]
@@ -79,7 +88,7 @@ WantedBy=default.target
 |---|---|
 | `--model ...UD-IQ4_XS...00001-of-00002.gguf` | First IQ4_XS shard; llama.cpp loads the matching second shard by name. The 288-token mixed workload screened 11.817 tok/s. |
 | `--spec-draft-model mtp-...Q8_0.gguf` | Separate Q8_0 MTP head published with the model. |
-| `--spec-type draft-mtp` | Native MTP speculation. |
+| `--spec-type ngram-simple,draft-mtp` | Ranked suffix lookup first, then native MTP when no suffix draft is available. The base unit alone uses MTP. |
 | `--spec-draft-n-min 1 --spec-draft-n-max 1` | Depth 1 measured 9.232 tok/s against 7.173 at the default depth 3 (pre-optimization build). |
 | `--alias` | `iq4-xs` is canonical. The old `q4-k-m` alias remains accepted for existing clients. |
 
@@ -268,6 +277,18 @@ Runtime `08345f0` qualification on 7 December 2026: 12.894, 12.934 and 12.933 to
 IQ4_XS qualification on 6 December 2026: 11.790, 11.837 and 11.829 tok/s (median 11.829); 40/54 drafts on each run. The `Paris` smoke passed, the canonical and compatibility API aliases were present, Pi returned `iq4 production ok`, and the embedded Web UI returned HTTP 200 when gzip was accepted. The 5 December UD-Q4_K_M unit remains the rollback model.
 
 ## Roll back
+
+To disable ranking while keeping adaptive cap 127, wait for all four `/slots` entries to report `is_processing: false`, then restore the exact previous drop-in. It restores the executable and library path together:
+
+```sh
+unit=llama-qwen4-cix-p1.service
+units="$HOME/.config/systemd/user"
+cp -p -- "$units/rollback/$unit/pi-lora.before-ranked-suffix.conf" \
+    "$units/$unit.d/pi-lora.conf" &&
+systemctl --user daemon-reload && systemctl --user restart "$unit"
+```
+
+Check `/health`, the four 131072-token slots and inference through `qwen4-35b-a3b-iq4-xs`. `pi-lora.before-wide127.conf` in the same rollback directory restores adaptive cap 31. The historical commands below affect only the base unit and require removing or updating the pinned drop-in first.
 
 To roll back the 8 December runtime, run `ln -sfn 08345f0 ~/.local/lib/llama-qwen4/current` and restart. To roll back the 7 December runtime, run `ln -sfn 37f8eda ~/.local/lib/llama-qwen4/current`, restore `--ubatch-size 512` from the `llama-qwen4-cix-p1.service.bak-37f8eda-ub512-*` backup, then reload and restart the service. To roll back the model, restore the saved installed-unit backup or replace the IQ4_XS `--model` path and canonical alias with the UD-Q4_K_M values, then reload and restart the service. Keep at least one known-good runtime under `~/.local/lib/llama-qwen4/`. To stop serving, run `systemctl --user disable --now llama-qwen4-cix-p1.service`.
 

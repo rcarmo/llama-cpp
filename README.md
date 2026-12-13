@@ -9,12 +9,18 @@ The Sigma work is the current priority and appears first throughout this README.
 
 This repository tracks [`ggml-org/llama.cpp`](https://github.com/ggml-org/llama.cpp). Use the upstream project for general model, API and platform documentation. This page covers the fork-specific implementation, measurements and deployment profiles.
 
+## RTX 3060: Qwen4 deployment
+
+[Setup, web UI and tuning](docs/local/rtx3060/qwen4-35b-a3b-20261204.md) documents the verified upstream engine and model assets, systemd setup, LAN/HTTPS access, measured runtime improvements and remaining context/Strata limitations. The installed binary stays pinned while the fork integration is qualified.
+
 ## Current status
 
 | Machine | Area | Status | Measured result |
 |---|---|---|---|
 | LattePanda Sigma | Clang/native CPU build | Selected | Best general backend on this host |
-| LattePanda Sigma | Gemma 4 E4B QAT + MTP zero-copy, 32K | Primary boot deployment | 25.85 sustained decode tok/s; +11.56% over the ZC1 baseline across eight runs; 584,056,832 shared K/V bytes per handoff, zero copied bytes and live UI progress |
+| LattePanda Sigma | [Inkling 2 Mini](docs/local/intel-i5-1340p/sigma-model-serving.md) | Active CPU service, 64K | Retained 512+64 replay: 24.67 prefill / 7.72 decode tok/s |
+| LattePanda Sigma | [Bonsai 2.5 27B PTQ1](benchmarks/intel-1340p/bonsai25-ptq1-20261125/README.md) | Experimental | Iris Xe FP32 opt-in 512+64 replay: 10.98 prefill / 4.31 decode tok/s; ubatch 512 rejected |
+| LattePanda Sigma | Gemma 4 E4B QAT + MTP zero-copy, 32K | Historical deployment | 25.85 sustained decode tok/s; +11.56% over ZC1 across eight runs |
 | LattePanda Sigma | Huihui Gemma 4 12B QAT Q4_K + MTP, 8K | Explicit local security-audit profile; static and inactive | 8.07 decode tok/s on the selected 256-token audit fixture; 754,974,720 shared K/V bytes, zero copied bytes, full embedded chat UI |
 | LattePanda Sigma | Ornith 1.5 35B-A3B Q4_K_M, 128K | Validated; service disabled | 18.07 prompt tok/s and 6.80 generation tok/s at 32K with Q8 KV |
 | LattePanda Sigma | Qwen3.6 35B-A3B Q2_K_XL, 128K | Validated; service disabled | 99,104-token request; only matched repository-retrieval pass |
@@ -38,7 +44,6 @@ The validated Sigma has:
 - AVX2, FMA, F16C and AVX-VNNI, with no AVX-512 or AMX;
 - 31 GiB usable shared memory and 8 GiB zram;
 - Intel Iris Xe integrated graphics.
-
 Eight inference threads pinned to logical CPUs `0-7` perform best for the 35B-A3B models. Adding the E-cores reduces generation throughput. The server process may use CPUs `0-15` for HTTP and supporting work while model compute remains on the P-core SMT pairs.
 
 ### RTX 3060 agentic service
@@ -53,7 +58,7 @@ These results do not change the Sigma or SpaceMIT selections above.
 
 ## Build the selected CPU backend
 
-This command builds the general CPU-only benchmark backend. It does not build the live Gemma Vulkan-prefill service; use the [Gemma runbook](docs/local/intel-i5-1340p/gemma-local-provider-runbook.md#build) for that deployment.
+This command builds the general CPU-only benchmark backend. It does not build the historical Gemma Vulkan-prefill service; use the [Gemma runbook](docs/local/intel-i5-1340p/gemma-local-provider-runbook.md#build) for that deployment.
 
 ```bash
 BUILD_JOBS=2 tools/build-intel-1340p.sh
@@ -67,8 +72,8 @@ Key entrypoints:
 - `tools/run-intel-qwen-longctx.sh` - Qwen 128K service;
 - `tools/run-intel-qwen38.sh` - manual Qwen 3.8 target, MTP and vision profile;
 - `tools/run-intel-candidate.sh` - historical CPU Ornith and Gemma profiles;
-- `tools/run-gemma-zero-copy-service.sh` - primary 32K Gemma Vulkan-prefill/CPU-MTP service;
-- `tools/gemma-profile` - switch among the primary model and static Huihui/Bonsai test profiles;
+- `tools/run-gemma-zero-copy-service.sh` - historical 32K Gemma Vulkan-prefill/CPU-MTP launcher;
+- `tools/gemma-profile` - historical Gemma/Huihui/Bonsai profile selector;
 - `tools/validate-intel-candidate.sh` - no-install historical candidate validation;
 - `tools/systemd/user/` - tracked user services.
 
@@ -116,16 +121,16 @@ Operations and evidence:
 
 ### Local model profiles
 
-Gemma 4 E4B QAT + MTP zero-copy is the primary boot deployment. Huihui Gemma 4 12B QAT Q4_K + MTP and the verified Bonsai 2 27B PQ2_0 CPU baseline use static, inactive units for explicit tests. Use `gemma-profile primary|audit|bonsai|status`; all profiles use `192.168.1.70:11434`, the standard Ollama port, and run one at a time. The service API remains OpenAI-compatible; it does not implement Ollama-native `/api/*` routes. The HN accelerated Bonsai instructions use PTQ1_0. The installed profile uses PQ2_0; PTQ1_0 integration is pending.
+The old Gemma zero-copy, Huihui and Bonsai 2 PQ2 profiles are historical. See [current Sigma operations](docs/local/intel-i5-1340p/sigma-model-serving.md) before using a retained launcher. The [Bonsai 2.5 PTQ1 experiment](benchmarks/intel-1340p/bonsai25-ptq1-20261125/README.md) uses a different model and has no serving deployment.
 
-The primary Sigma service keeps CPU and Vulkan model owners resident. Each cold conversation gets a fresh Iris Xe Vulkan context; the service moves its 32K F16 K/V cache into a CPU context without payload copies, then generates with the CPU MTP assistant. It is serial, has one resident conversation and exposes the embedded UI/API on trusted-LAN port 11434.
+The historical Gemma zero-copy service kept CPU and Vulkan model owners resident. Each cold conversation got a fresh Iris Xe Vulkan context; the service moved its 32K F16 K/V cache into a CPU context without payload copies, then generated with the CPU MTP assistant. It is serial, has one resident conversation and exposes the embedded UI/API on trusted-LAN port 11434.
 
 | Workload | Prompt throughput | Handoff | Result |
 |---|---:|---:|---|
 | Exact 4K (15 September architecture qualification) | 202.60 tok/s | 88.1 ms | `LONG OK`; 584,056,832 B shared, 0 B copied |
 | Exact 32K (15 September architecture qualification) | 128.00 tok/s | 74.8 ms | `LONG OK`; 584,056,832 B shared, 0 B copied |
 
-These prompt-side figures were not remeasured for the current Gemma 4 E4B QAT + MTP deployment. Tools, exact append reuse, divergent-branch reset, cancellation and no-swap limits passed. Live SSE sends prompt progress plus parsed content, reasoning and tool-call deltas; the final chunk contains usage, timings and zero-copy telemetry. Its Q4 scheduling optimisation, historically labelled ZC2, shortens temporary lifetimes in the four-row Q4 target kernel. Eight counterbalanced runs improved sustained decode from 23.1749 to 25.8539 tok/s (+11.56%); the exact historical 512/64 fixture improved 5.58% with identical output and MTP work.
+These prompt-side figures were not remeasured for the historical Gemma 4 E4B QAT + MTP deployment. Tools, exact append reuse, divergent-branch reset, cancellation and no-swap limits passed. Live SSE sends prompt progress plus parsed content, reasoning and tool-call deltas; the final chunk contains usage, timings and zero-copy telemetry. Its Q4 scheduling optimisation, historically labelled ZC2, shortens temporary lifetimes in the four-row Q4 target kernel. Eight counterbalanced runs improved sustained decode from 23.1749 to 25.8539 tok/s (+11.56%); the exact historical 512/64 fixture improved 5.58% with identical output and MTP work.
 
 Operations and evidence:
 
@@ -191,7 +196,7 @@ curl -fsS http://127.0.0.1:8095/health
 pi --provider local-ornith --model ornith-1.5-35b-a3b-q4-k-m
 ```
 
-Gemma 4 E4B QAT + MTP zero-copy is the primary and sole boot-enabled local model service. The Huihui security-audit and Bonsai CPU test units are static and inactive. The retained Ornith, Maple, Qwen3.6, Qwen3.8 and historical two-slot Gemma CPU services are disabled. Their weight files remain available for explicit tests or rollback.
+[Inkling 2 Mini](docs/local/intel-i5-1340p/sigma-model-serving.md) is the active Sigma service. This release adds no boot service, changes no serving defaults and restores no historical profiles.
 
 Installation, Pi registration, diagnostics, measurements and rollback:
 
@@ -213,9 +218,9 @@ The 5-6 August 2026 campaign used exact per-tokenizer 512, 4,096 and 32,768-toke
 
 The blind substantive review of Maple, Gemma and Qwen3.6 ranked Gemma first, Qwen3.6 second and Maple third. Qwen3.6 alone found the requested source path and function. Gemma alone obeyed the requested tool-result limit. Maple and Gemma each failed one repository-retrieval task, while all three passed constrained edits, independent tests, exact replies and cancellation recovery.
 
-Qwen 3.8 MTP accepted 42 of 63 draft tokens and improved generation by 48.7% over its target-only profile. The matched 4K MTP probe peaked at 28.97 GiB PSS and 2.73 GiB process swap. Its target-only exact 32K prompt took 2 hours 50 minutes 12 seconds. That Qwen service is disabled; LAN port 11434 now exposes Gemma zero-copy.
+Qwen 3.8 MTP accepted 42 of 63 draft tokens and improved generation by 48.7% over its target-only profile. The matched 4K MTP probe peaked at 28.97 GiB PSS and 2.73 GiB process swap. Its target-only exact 32K prompt took 2 hours 50 minutes 12 seconds. That Qwen service is disabled; LAN port 11434 served Gemma zero-copy at that point.
 
-These role assignments record the 5-6 August comparison. Ornith 1.5 superseded them on 20 August. Gemma 4 E4B QAT + MTP zero-copy superseded Ornith on 15 September and is the sole boot-enabled local model service. Historical CPU profiles remain disabled, and the static Huihui security-audit profile remains available for explicit selection.
+These role assignments record the 5-6 August comparison. Ornith 1.5 superseded them on 20 August. Gemma 4 E4B QAT + MTP zero-copy superseded Ornith on 15 September and was then the sole boot-enabled local model service. Historical CPU profiles remain disabled, and the static Huihui security-audit profile remains available for explicit selection.
 
 Full reports, raw responses, telemetry, identities and validators:
 
@@ -395,3 +400,102 @@ irm https://llama.app/install.ps1 | iex
 - Run with Docker - see our [Docker documentation](docs/docker.md)
 - Download pre-built binaries from the [releases page](https://github.com/ggml-org/llama.cpp/releases)
 - Build from source by cloning this repository - check out [our build guide](docs/build.md)
+
+Once installed:
+
+```sh
+# Download and run a model directly from Hugging Face
+llama cli -hf ggml-org/Qwen3.5-0.8B-GGUF
+
+# Launch OpenAI-compatible API server
+llama serve -hf ggml-org/Qwen3.5-0.8B-GGUF
+```
+
+<table align="center">
+    <tr>
+        <td align="center" width=50%>
+            <img width="1310" height="888" alt="VLM session with `llama cli`" src="https://github.com/user-attachments/assets/88726b48-1713-48aa-a525-95a02e78afc4" />
+            <i>VLM session with <b>llama cli</b></i>
+        </td>
+        <td align="center">
+            <img width="1392" height="958" alt="Built-in web UI against `llama serve` running Qwen 3.6" src="https://github.com/user-attachments/assets/b402f972-2e32-4def-8771-8d849f08cf2e" />
+            <i>Built-in web UI against <b>llama serve</b></i>
+        </td>
+    </tr>
+<table>
+
+## Description
+
+The main goal of `llama.cpp` is to enable LLM (and VLM) inference with minimal setup and state-of-the-art performance on
+a wide range of hardware - locally and in the cloud.
+
+- Plain C/C++ implementation without any dependencies
+- Apple silicon is a first-class citizen - optimized via ARM NEON, Accelerate and Metal frameworks
+- AVX, AVX2, AVX512 and AMX support for x86 architectures
+- RVV, ZVFH, ZFH, ZICBOP and ZIHINTPAUSE support for RISC-V architectures
+- 1.5-bit, 2-bit, 3-bit, 4-bit, 5-bit, 6-bit, and 8-bit integer quantization for faster inference and reduced memory use
+- Custom CUDA kernels for running LLMs on NVIDIA GPUs (support for AMD GPUs via HIP and Moore Threads GPUs via MUSA)
+- Vulkan and SYCL backend support
+- CPU+GPU hybrid inference to partially accelerate models larger than the total VRAM capacity
+
+The `llama.cpp` project is build on top of the [ggml](https://github.com/ggml-org/ggml) library.
+
+## Supported backends
+
+| Backend | Target devices |
+| --- | --- |
+| [BLAS](docs/build.md#blas-build) | All |
+| [BLIS](docs/backend/BLIS.md) | All |
+| [CANN](docs/build.md#cann) | Huawei Ascend NPU |
+| [CUDA](docs/build.md#cuda) | Nvidia GPU |
+| [HIP](docs/build.md#hip) | AMD GPU |
+| [Hexagon](docs/backend/snapdragon/README.md) | Snapdragon |
+| [IBM zDNN](docs/backend/zDNN.md) | IBM Z & LinuxONE |
+| [MUSA](docs/build.md#musa) | Moore Threads GPU |
+| [Metal](docs/build.md#metal-build) | Apple Silicon |
+| [OpenCL](docs/backend/OPENCL.md) | Adreno GPU |
+| [OpenVINO [In Progress]](docs/backend/OPENVINO.md) | Intel CPUs, GPUs, and NPUs |
+| [RPC](https://github.com/ggml-org/llama.cpp/tree/master/tools/rpc) | All |
+| [SYCL](docs/backend/SYCL.md) | Intel GPU |
+| [VirtGPU](docs/backend/VirtGPU.md) | VirtGPU APIR |
+| [Vulkan](docs/build.md#vulkan) | GPU |
+| [WebGPU](docs/build.md#webgpu) | All |
+| [ZenDNN](docs/build.md#zendnn) | AMD CPU |
+
+## Documentation
+
+#### Tools
+
+- [cli](tools/cli/README.md)
+- [completion](tools/completion/README.md)
+- [server](tools/server/README.md)
+- [GBNF grammars](grammars/README.md)
+
+#### Development
+
+- [How to build](docs/build.md)
+- [Running on Docker](docs/docker.md)
+- [Build on Android](docs/android.md)
+- [Multi-GPU usage](docs/multi-gpu.md)
+- [Performance troubleshooting](docs/development/token_generation_performance_tips.md)
+- [GGML tips & tricks](https://github.com/ggml-org/llama.cpp/wiki/GGML-Tips-&-Tricks)
+- [XCFramework](docs/xcframework.md)
+- [Completions](docs/completions.md)
+- [Models](docs/models.md)
+- [Release process](docs/release.md)
+
+## Contributing
+
+- Contributors can open PRs
+- Collaborators will be invited based on contributions
+- Maintainers can push to branches in the `llama.cpp` repo and merge PRs into the `master` branch
+- Any help with managing issues, PRs and projects is very appreciated!
+- Read the [CONTRIBUTING.md](CONTRIBUTING.md) for more information
+
+## Acknowledgements
+
+- [yhirose/cpp-httplib](https://github.com/yhirose/cpp-httplib) - Single-header HTTP server, used by `llama-server` - MIT license
+- [nothings/stb](https://github.com/nothings/stb) - Single-header image format decoder, used by multimodal subsystem - Public domain
+- [nlohmann/json](https://github.com/nlohmann/json) - Single-header JSON library, used by various tools/examples - MIT License
+- [mackron/miniaudio](https://github.com/mackron/miniaudio) - Single-header audio format decoder, used by multimodal subsystem - Public domain
+- [sheredom/subprocess.h](https://github.com/sheredom/subprocess.h) - Single-header process launching solution for C and C++ - Public domain

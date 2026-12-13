@@ -1,9 +1,11 @@
+#include "gguf-fixture-writer.h"
 #include "llama.h"
 #include "gguf.h"
 #include "ggml-backend.h"
 #include "../src/llama-model-saver.h"
 #include "../src/llama-context.h"
 #include "../src/llama-model.h"
+#include "../src/llama-moe-copy.h"
 #include "../src/llama-io.h"
 #include "../src/llama-kv-cache-iswa.h"
 #include <vector>
@@ -68,7 +70,7 @@ int main(int argc,char ** argv){
     ggml_backend_load_all();
     llama_backend_init();
     const llm_arch arch=nemotron?(nemotron_moe?LLM_ARCH_NEMOTRON_H_MOE:LLM_ARCH_NEMOTRON_H):gemma?LLM_ARCH_GEMMA4:qwen?LLM_ARCH_QWEN35:LLM_ARCH_LLAMA;
-    auto meta=gguf_init_empty();llama_model_saver m(arch,meta);
+    auto meta=gguf_init_empty();kv_writer m(arch,meta);
     m.add_kv(LLM_KV_GENERAL_ARCHITECTURE,gemma?"gemma4":qwen?"qwen35":"llama");m.add_kv(LLM_KV_VOCAB_SIZE,uint32_t(128));m.add_kv(LLM_KV_CONTEXT_LENGTH,uint32_t(qwen?32:256));
     m.add_kv(LLM_KV_EMBEDDING_LENGTH,uint32_t(32));m.add_kv(LLM_KV_BLOCK_COUNT,uint32_t(gemma?5:qwen_mtp?3:2));m.add_kv(LLM_KV_FEED_FORWARD_LENGTH,uint32_t(64));
     m.add_kv(LLM_KV_ATTENTION_HEAD_COUNT,uint32_t(1));m.add_kv(LLM_KV_ATTENTION_HEAD_COUNT_KV,uint32_t(1));m.add_kv(LLM_KV_ROPE_DIMENSION_COUNT,uint32_t(32));
@@ -92,6 +94,28 @@ int main(int argc,char ** argv){
     auto mp=llama_model_default_params();mp.n_gpu_layers=0;mp.load_mtp=qwen_mtp;
     using model_owner=std::unique_ptr<llama_model,decltype(&llama_model_free)>;
     model_owner model(llama_model_init_from_user(meta,fill,nullptr,mp),llama_model_free);gguf_free(meta);GGML_ASSERT(model);
+    {
+        GGML_ASSERT(model->layers.size() >= 2);
+        const auto first = model->layers[0], second = model->layers[1];
+        auto * probe = model->tok_embd;
+        GGML_ASSERT(probe && !llama_moe_weight_is_shared(*model, nullptr));
+        GGML_ASSERT(!llama_moe_weight_is_shared(*model, probe));
+        ggml_tensor * llama_layer::* roles[] = {&llama_layer::ffn_gate_exps, &llama_layer::ffn_up_exps,
+                &llama_layer::ffn_down_exps, &llama_layer::ffn_gate_up_exps};
+        for (auto role : roles) {
+            model->layers[0].*role = probe;
+            GGML_ASSERT(!llama_moe_weight_is_shared(*model, probe));
+            model->layers[1].*role = probe;
+            GGML_ASSERT(llama_moe_weight_is_shared(*model, probe));
+            model->layers[0] = first; model->layers[1] = second;
+        }
+        model->layers[0].ffn_gate_exps = probe; model->layers[0].ffn_up_exps = probe;
+        GGML_ASSERT(!llama_moe_weight_is_shared(*model, probe));
+        model->layers[1].ffn_down_exps = probe;
+        GGML_ASSERT(llama_moe_weight_is_shared(*model, probe));
+        model->layers[0] = first; model->layers[1] = second;
+        std::puts("PASS shared expert tensor: null/unrelated/unique/shared/cross-role, model restored");
+    }
     model_owner gpu(nullptr,llama_model_free);
     if(qwen_destination || nemotron_destination){
         auto pending_cp=llama_context_default_params();pending_cp.n_ctx=32;pending_cp.n_batch=32;pending_cp.n_ubatch=32;pending_cp.n_seq_max=1;pending_cp.n_rs_seq=3;pending_cp.n_threads=2;pending_cp.n_threads_batch=2;pending_cp.type_k=GGML_TYPE_F16;pending_cp.type_v=GGML_TYPE_F16;pending_cp.offload_kqv=false;pending_cp.op_offload=false;pending_cp.kv_handoff_strict=true;pending_cp.kv_handoff_destination=true;
@@ -112,7 +136,7 @@ int main(int argc,char ** argv){
     }
     if(vulkan || qwen_mtp_roundtrip){
         const char * path=vulkan?argv[3]:"test-qwen-mtp-roundtrip.gguf";
-        {llama_model_saver saver(model.get());saver.add_kv_from_model();if(gemma){saver.add_kv(LLM_KV_ATTENTION_SLIDING_WINDOW_PATTERN,std::vector<uint32_t>{1,1,1,1,0});saver.add_kv(LLM_KV_EMBEDDING_LENGTH_PER_LAYER,uint32_t(16));saver.add_kv(LLM_KV_ATTENTION_SHARED_KV_LAYERS,uint32_t(0));saver.add_kv(LLM_KV_ATTENTION_KEY_LENGTH_SWA,uint32_t(32));saver.add_kv(LLM_KV_ATTENTION_VALUE_LENGTH_SWA,uint32_t(32));saver.add_kv(LLM_KV_ROPE_FREQ_BASE_SWA,10000.0f);}for(const auto & tensor:model->tensors_by_name)saver.add_tensor(tensor.second);saver.save(path);}
+        {llama_model_saver saver(model.get());saver.add_kv_from_model();if(gemma){saver.add_kv(LLM_KV_ATTENTION_SLIDING_WINDOW_PATTERN,std::vector<uint32_t>{1,1,1,1,0});saver.add_kv(LLM_KV_EMBEDDING_LENGTH_PER_LAYER,uint32_t(16));saver.add_kv(LLM_KV_ATTENTION_SHARED_KV_LAYERS,uint32_t(0));saver.add_kv(LLM_KV_ATTENTION_KEY_LENGTH_SWA,uint32_t(32));saver.add_kv(LLM_KV_ATTENTION_VALUE_LENGTH_SWA,uint32_t(32));saver.add_kv(LLM_KV_ROPE_FREQ_BASE_SWA,10000.0f);}saver.add_tensors_from_model();saver.save(path);}
         model.reset();model.reset(llama_model_load_from_file(path,mp));GGML_ASSERT(model);
         if(qwen_mtp_roundtrip){GGML_ASSERT(model->hparams.n_layer_all==3&&model->hparams.n_layer()==2&&!model->hparams.is_recr(2));std::remove(path);std::puts("PASS: embedded Qwen MTP GGUF round-trip preserves all-layer recurrent metadata");return 0;}
         mp.n_gpu_layers=999;gpu.reset(llama_model_load_from_file(path,mp));GGML_ASSERT(gpu);
@@ -234,8 +258,12 @@ int main(int argc,char ** argv){
     if(vulkan)std::remove(argv[3]);
     if(!gemma && !vulkan){
         // Exercise independently loaded file snapshots without a GPU or trained weights.
-        std::unique_ptr<FILE,decltype(&std::fclose)> file(std::tmpfile(),std::fclose);GGML_ASSERT(file);
-        {llama_model_saver saver(model.get());saver.add_kv_from_model();for(const auto & t:model->tensors_by_name)saver.add_tensor(t.second);saver.save(file.get());}
+        struct snapshot_file {
+            const char * path = "test-context-handoff-snapshot.gguf";
+            ~snapshot_file() { std::remove(path); }
+        } snapshot_path;
+        {llama_model_saver saver(model.get());saver.add_kv_from_model();saver.add_tensors_from_model();saver.save(snapshot_path.path);}
+        std::unique_ptr<FILE,decltype(&std::fclose)> file(std::fopen(snapshot_path.path,"rb"),std::fclose);GGML_ASSERT(file);
         std::fflush(file.get());std::rewind(file.get());
         model_owner a(llama_model_load_from_file_ptr(file.get(),mp),llama_model_free);std::rewind(file.get());
         model_owner b(llama_model_load_from_file_ptr(file.get(),mp),llama_model_free);GGML_ASSERT(a && b);

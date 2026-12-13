@@ -2,13 +2,19 @@
 
 Armbian AArch64 host with a CIX P1 SoC: eight Cortex-A720 cores, four Cortex-A520 cores, 128-bit SVE2, 62 GiB RAM and a Mali-G720 MC10 GPU on Mesa PanVK.
 
-**Status, 8 December 2026:** Qwen4-35B-A3B UD-IQ4_XS with Q8_0 MTP serves the embedded Web UI on port 9931 with four 128K slots, CPU-only on the eight A720 cores, from the enabled user unit `llama-qwen4-cix-p1.service` (runtime `5fd1bc2`, 12.542 tok/s fixed-request median). The RadixArk DFlash2 drafter is installed as a tested alternative. Vulkan placement and eviction were evaluated but rejected; see the [service runbook](qwen4-service-runbook.md).
+**Status, 12 December 2026:** Qwen4-35B-A3B UD-IQ4_XS serves the embedded Web UI on port 9931 with four 131072-token slots on the eight Cortex-A720 cores. The `llama-qwen4-cix-p1.service` drop-in pins the 5fd1bc2 ranked-suffix bundle with Q8_0 MTP1 fallback and Pi-LoRA. Adaptive cap 127 remains guarded; blocked-rung retry is off. See the [service runbook](qwen4-service-runbook.md) for rollback.
 
 ## Operations
 
 * [Qwen4 service runbook](qwen4-service-runbook.md) -- exact unit file, option rationale, install, verification, rollback and the Pi `local-qwen4` provider registration.
 
 ## Reports
+
+* [Zhouyi prefill on CIX P1](qwen4-zhouyi-serving.md) -- actual prompt routes, packed-weight budgets and the checks required before enabling a prefill-only route.
+
+* [Zhouyi expert operator screen, 13 December 2026](../../../benchmarks/cix-p1/qwen4-zhouyi/README.md) -- the device-gated Q4_K matrix unit won on tile-aligned prefill fixtures with resident weights. The vector split lost on decode; serving stayed on CPU.
+
+* [Ranked suffix lookup, 12 December 2026](qwen4-suffix-mtp-20261211.md#production-default-ranked-suffix-lookup) -- measured gains on whole-file writes, the concurrent short-edit trade-off, and the production profile.
 
 * [Qwen4 DFlash2 drafter, 8 December 2026](qwen4-dflash2-20261208.md) -- RadixArk DFlash2 converted to GGUF; Qwen4 DFlash tap corrected (acceptance about 22% to 40%); 1-token drafts reach 12.83-13.04 tok/s, below MTP's 12.99-14.15, so MTP stays. Runtime `5fd1bc2` deployed.
 
