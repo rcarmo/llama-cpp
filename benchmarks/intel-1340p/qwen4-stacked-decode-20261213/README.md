@@ -1,17 +1,17 @@
 # Stacked Qwen4 CPU decode on Sigma, 13 December 2026
 
-Sigma's Qwen4 GSQ-RCO service runs IQ3_S gather, Q6_K two-column pairing, Q8_0 two-column verifier pairing and Q5_K two-column verifier sharing from `9bfbd1d87`. The Q5_K stage improved warmed 3K/128 decode by a 1.51% median across three counterbalanced pairs. All three pairs were positive, with identical output hashes and MTP accounting.
+Sigma's Qwen4 GSQ-RCO service runs IQ3_S gather, Q6_K two-column pairing, Q8_0 two-column verifier pairing and Q5_K two-column verifier sharing. The Q5_K stage improved warmed 3K/128 decode by a 1.51% median across three counterbalanced pairs. All three pairs were positive, with identical output hashes and MTP accounting. The service later expanded from 4K to one 131,072-token slot without changing the decode stack.
 
 ## Hardware and model
 
 - Host: Intel Core i5-1340P, Iris Xe, 31 GiB usable RAM.
 - Model: `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS` split GGUF.
-- Context: one 4096-token slot, 512 MiB prompt cache, zero swap.
+- Context: one 131,072-token slot, 512 MiB prompt cache, zero swap.
 - Runtime: Vulkan prefill, CPU target and draft model, MTP1.
 - Decode and draft threads: 4. Batch and draft-batch threads: 8.
 - CPU masks: decode `0x55`, batch `0xff`, with strict binding.
 - Endpoint: `http://192.168.1.70:11434/` with the embedded Web UI.
-- Service quota: `CPUQuota=800%`, `MemoryMax=24964497408`, `MemorySwapMax=0`.
+- Service quota: `CPUQuota=800%`, `MemoryMax=30064771072` (28 GiB), `MemorySwapMax=0`.
 
 The live environment enables `GGML_CPU_IQ3_S_GATHER`, `GGML_CPU_Q6_PAIR`, `GGML_CPU_Q8_PAIR2` and `GGML_CPU_Q5_PAIR`. The four x86 Vulkan compatibility flags remain unset.
 
@@ -24,7 +24,7 @@ The live environment enables `GGML_CPU_IQ3_S_GATHER`, `GGML_CPU_Q6_PAIR`, `GGML_
 | Q8_0 2x2 verifier | `c80c1fb97` / `b5d7ebf54` | 3K warmed median +1.65%, 5/5 positive | 6,210 outputs byte-identical; 180 Q8 backend shapes passed |
 | Q5_K two-column verifier | `96281b5f8` / `9bfbd1d87` | 3K warmed median +1.51%, 3/3 positive | 7,452 outputs byte-identical; 97 focused backend shapes passed in each mode |
 
-Earlier source commits identify the implementation commits. The merge commits identify the published `main` revisions for the first three stages. `9bfbd1d87` is the current published and deployed stack.
+Earlier source commits identify the implementation commits. The merge commits identify the published revisions for the first three stages. `9bfbd1d87` supplies the deployed Q5 stack. `343c4216e` widens the checked Sigma GPU-prefill guard to accept 131072 as well as 4096; merge `36e882f16` contains that change on the default `master` branch.
 
 ## Reused features
 
@@ -84,28 +84,29 @@ The repeated controls did not establish a short-response regression. The sustain
 
 ## Scope and limits
 
-This campaign qualified the current Sigma model, quantisation, cache shape and MTP1 workload. It does not establish a global optimum for thread placement, model quantisation or other host models. Thermal telemetry was not collected. The Q5 whole-workload decision uses three paired samples; later traffic must be watched for interaction with other Qwen4 request shapes.
+This campaign qualified the current Sigma model, quantisation, cache shape and MTP1 workload. It does not establish a global optimum for thread placement, model quantisation or other host models. Thermal telemetry was not collected. The Q5 whole-workload decision uses three paired samples; later traffic must be watched for interaction with other Qwen4 request shapes. The 128K deployment verifies configuration, health, a basic request and a 3K Vulkan-prefill handoff. It does not prove near-capacity 128K prompt throughput or long-session quality.
 
 ## Live deployment verification
 
-Main `9bfbd1d87` was built with GNU 16.2.1, `-march=native`, CPU and Vulkan backends, and the embedded Web UI. The installed runtime is `/var/home/agent/.local/lib/llama-qwen4-sigma/9bfbd1d87`.
+The first Q5 cutover, `9bfbd1d87`, used a 4K slot. It was built with GNU 16.2.1, `-march=native`, CPU and Vulkan backends, and the embedded Web UI. Warm 3K/128 replay reached 11.5009 tok/s, reused 3,063 of 3,067 prompt tokens and accepted 58 of 69 MTP drafts. Its output SHA-256 was `ceecf66c358f7184d013f8f48d61e4efd80b33593f16f0a80d775af61df416ee`, with zero decode GPU rendering, swap and OOM events.
 
-The transient user unit `llama-qwen4-sigma-q5pair-cache512-9bfbd.service` started PID `2443731` on 13 December 2026. It has the same one-slot, 4K, 512 MiB cache, CPU decode, MTP1 and GPU-prefill settings as the qualified candidate.
+The current 128K runtime uses `343c4216e`, installed at `/var/home/agent/.local/lib/llama-qwen4-sigma/343c4216e`. The transient unit `llama-qwen4-sigma-q5pair-cache512-128k-343c.service` started PID `2763599`.
+
+Preflight first confirmed that the old 23.25 GiB cgroup limit was insufficient for a stable 128K service: the request completed, but the cgroup recorded 14,945 memory-limit events and reached the cap exactly. Raising `MemoryMax` to 28 GiB removed new limit events. The live process reached 26,187,714,560 bytes peak during the verification request.
 
 Post-cutover checks produced:
 
 - Health: HTTP 200 and `{"status":"ok"}`.
 - Web UI: served from the embedded compressed assets.
-- Warm 3K/128 throughput: **11.5009 tok/s**.
-- Cache reuse: 3,063 of 3,067 prompt tokens.
-- MTP: 58 accepted of 69 drafted tokens.
-- Warm output SHA-256: `ceecf66c358f7184d013f8f48d61e4efd80b33593f16f0a80d775af61df416ee`.
+- Slot: one 131,072-token context, idle after requests.
+- Basic generation: non-empty 32-token completion.
+- 3,067-token Vulkan-prefill request: 156,376,048 handoff bytes, marked `ok=1`.
+- CPU decode: 32 tokens, MTP 14 accepted of 16 drafted and 4.7898 HTTP tok/s for this cold page-in request.
 - GPU rendering during decode: 0 ns.
-- Swap: 0 bytes. OOM and OOM-kill events: 0.
-- Vulkan handoff: 156,376,048 bytes, marked `ok=1`.
+- Swap: 0 bytes. OOM, OOM-kill and memory-limit events after cutover: 0.
 
 ## Rollback
 
-The prior published stack, `b5d7ebf54`, remains installed at `/var/home/agent/.local/lib/llama-qwen4-sigma/b5d7ebf54`.
+The prior 4K Q5 stack, `9bfbd1d87`, remains installed at `/var/home/agent/.local/lib/llama-qwen4-sigma/9bfbd1d87`. The older Q6+Q8 stack `b5d7ebf54` also remains installed.
 
-To roll back, stop `llama-qwen4-sigma-q5pair-cache512-9bfbd.service` and start a transient `llama-qwen4-sigma-cache512`-equivalent unit with the prior binary and `GGML_CPU_Q5_PAIR` absent. Preserve the existing endpoint, model, context, cache, thread, MTP, Vulkan prefill and service-limit arguments. Verify health, the embedded UI, 3,063-token cache reuse, MTP accounting, zero decode rendering, zero swap and zero OOM events after rollback.
+To roll back the context change, stop `llama-qwen4-sigma-q5pair-cache512-128k-343c.service` and start a transient service with the `9bfbd1d87` binary, the original 4096 context and the 24,964,497,408-byte memory limit. Preserve the endpoint, model, cache, thread, MTP, Vulkan prefill and runtime flags. Verify health, the embedded UI, 3,063-token cache reuse, MTP accounting, zero decode rendering, zero swap and zero OOM events.
