@@ -4,7 +4,7 @@ Qwen4's prompt router produces enough large Q4_K down-projection batches to test
 
 ## Prompt routing and memory
 
-A CPU-only probe against the pinned `5fd1bc2bb` production libraries used the deployed UD-IQ4_XS model, Pi-LoRA at scale 1, Q8_0 KV, eight A720s and 1024-token microbatches. It counted IDs at Q4_K down-projection `MUL_MAT_ID` nodes, trained a per-layer ranking on one cold documentation prompt and applied it unchanged to code and an appended source excerpt. The warm append reused the probe's existing context. No HTTP cache or accelerator was used. The probe emits aggregate counts and discards individual routes.
+A CPU-only probe against the pinned `5fd1bc2bb` production libraries used the deployed UD-IQ4_XS model, Pi-LoRA at scale 1, Q8_0 KV, eight A720s and 1024-token microbatches. It counted IDs at Q4_K down-projection `MUL_MAT_ID` nodes, trained a per-layer ranking on one cold documentation prompt and applied it unchanged to code and an appended source excerpt. The warm append reused the probe's existing context. No HTTP cache or accelerator was used. By default the probe emits aggregate counts and discards individual routes.
 
 | Fixture | New tokens | Q4_K assignments | Full groups of four 24-row tiles, all experts | Full groups with a 32-expert/layer profile |
 | --- | ---: | ---: | ---: | ---: |
@@ -24,7 +24,24 @@ At 660,480 packed bytes per expert, duplicating all 256 down experts in each of 
 
 The community driver allocates weight backing and an address slot separately in 2 MiB units. The same slot can map different weight ranges after the prior job completes. This can cap device address use, but still needs a bound on pinned RAM. The driver can fall back to 4 KiB pages when it cannot allocate a 2 MiB block, so remap latency under fragmentation needs measuring. The allocation path uses kernel pages; the serving cgroup limit alone is insufficient to enforce a weight budget.
 
-The next device test alternates two four-expert Q4_K banks in one 4 MiB slot, with 8 MiB of backing. It holds activations fixed, checks each result against its own CPU reference, and times every remap after earlier jobs complete. The 13 December attempt stopped before freezing production because slot 2 was active. No driver was loaded and no remap was measured. A successful small test would establish the device path; serving-sized capacity and latency need a separate trial.
+The two-bank test passed on 13 December. It alternated two four-expert Q4_K banks in one 4 MiB slot with 8 MiB of backing, held activations fixed, and checked each result against its own CPU reference. Median remap time was 22 microseconds. The full operator took 1.322 ms versus 1.687 ms on the native CPU graph (seven scored pairs after two warm-ups). Host CPU time fell from 8.678 to 1.328 ms. Worst relative RMS error against the FP16-input reference was 0.0928%. Weight preparation took 59.2 ms and staging took 15.4 ms, outside the operator timer. The module unloaded and the original boot, serving PID and health were verified.
+
+An allocation-only trial reserved 880 MiB of backing across 40 aligned 22 MiB spans, enough for the 32-expert/layer profile. Allocation took 83.6 ms. Across 120 remaps the median was 3.9 microseconds, p95 5.0 and maximum 28.4. Host `MemAvailable` fell by about 882 MiB while allocated and recovered to within about 102 MiB of the starting sample after release. The service thawed on the original PID and the module unloaded. This trial mapped zeroed pages; it did not pack a model, dispatch jobs against all 40 spans or force fragmented pages.
+
+```sh
+bash benchmarks/cix-p1/qwen4-zhouyi/run-cix.sh --load --residency
+bash benchmarks/cix-p1/qwen4-zhouyi/run-cix.sh --load --matrix --window 24 171 4 q4m
+```
+
+If the vendor archive is slow on the MS-R1, `CIX_REMOTE_COMPILER_PACKAGE` can point to an absolute path on that host. The launcher checks the same pinned SHA-256 before extraction.
+
+## Cold-code activation replay
+
+The optional sixth argument to `route-screen.cpp` writes one 196,624-byte fixture from the cold code pass. It contains four little-endian `int32` expert IDs followed by 24 rows of 512 `float32` activations per expert, gathered in route order at `blk.1.ffn_down_exps.weight`. Use only public inputs and a private run directory. Reproduce the replay with `CIX_REMOTE_FIXTURE=/absolute/path/to/tile.bin bash benchmarks/cix-p1/qwen4-zhouyi/run-cix.sh --load --matrix 24 0 4 q4m`. The fixture overrides the synthetic expert IDs. Remove it after comparison.
+
+The fixture selected experts 14, 22, 23 and 24. Across seven scored repetitions, the native matrix path took **1.394 ms vs 1.763 ms** on the installed CPU graph (21% less wall time); host CPU fell from 8.857 to 1.402 ms (84%). Bulk readback took 0.465 ms. Weight preparation and upload took 72.2 ms outside the timer. The timings start from pre-gathered rows and exclude full-graph scatter and CPU remainder work.
+
+Relative RMS error was 0.0876% against the independent FP16-input reference, but **2.18% against the native CPU graph**, which quantises activations to Q8_K. The CPU graph itself differed by 2.18% from the float64/F32-input reference. The synthetic held-out test did not expose a gap this large. Before building a serving route, compare matrix input reconstructed from the CPU's Q8_K blocks against the direct FP16 route; charge the packing cost and check downstream logits and continuations. The replay alone does not establish interchangeable output.
 
 ## First serving candidate
 

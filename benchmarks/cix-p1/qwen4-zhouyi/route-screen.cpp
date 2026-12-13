@@ -26,6 +26,8 @@ struct counts {
     const layer_tiles * train = nullptr;
     std::vector<char> buf;
     bool invalid = false;
+    std::ostream * fixture = nullptr;
+    bool captured = false;
 };
 
 static bool route_cb(ggml_tensor * t, bool ask, void * data) {
@@ -58,6 +60,41 @@ static bool route_cb(ggml_tensor * t, bool ask, void * data) {
                 return false;
             }
             ++per[id];
+        }
+    }
+    if (c.fixture && !c.captured && std::strcmp(w->name, "blk.1.ffn_down_exps.weight") == 0) {
+        const auto * x = t->src[1];
+        if (!x || x->type != GGML_TYPE_F32 || x->ne[0] != 512 || x->ne[1] != ids->ne[0] || x->ne[2] != ids->ne[1] || x->nb[0] != sizeof(float)) {
+            c.invalid = true;
+            return false;
+        }
+        std::array<int32_t, 4> selected{};
+        int n_selected = 0;
+        for (int32_t e = 0; e < int32_t(per.size()) && n_selected < int(selected.size()); ++e) {
+            if (per[e] >= 24) selected[n_selected++] = e;
+        }
+        if (n_selected == int(selected.size())) {
+            auto & out = *c.fixture;
+            out.write(reinterpret_cast<const char *>(selected.data()), sizeof(selected));
+            std::array<float, 512> row;
+            for (int32_t e : selected) {
+                int gathered = 0;
+                for (int j = 0; j < ids->ne[1] && gathered < 24; ++j) {
+                    for (int k = 0; k < ids->ne[0] && gathered < 24; ++k) {
+                        int32_t id;
+                        std::memcpy(&id, c.buf.data() + j*ids->nb[1] + k*ids->nb[0], sizeof(id));
+                        if (id != e) continue;
+                        ggml_backend_tensor_get(x, row.data(), j*x->nb[2] + k*x->nb[1], sizeof(row));
+                        out.write(reinterpret_cast<const char *>(row.data()), sizeof(row));
+                        ++gathered;
+                    }
+                }
+            }
+            c.captured = bool(out);
+            if (!c.captured) {
+                c.invalid = true;
+                return false;
+            }
         }
     }
     c.rows += ids->ne[0] * ids->ne[1];
@@ -98,15 +135,16 @@ static bool route_cb(ggml_tensor * t, bool ask, void * data) {
     return true;
 }
 
-static bool run(llama_context * ctx, std::vector<llama_token> & tokens, int end, counts & c, const char * label, const layer_tiles * train) {
+static bool run(llama_context * ctx, std::vector<llama_token> & tokens, int end, counts & c, const char * label, const layer_tiles * train, std::ostream * fixture) {
     c = {};
     c.train = train;
+    c.fixture = fixture;
     for (int i = 0; i < end; i += 1024) {
         auto batch = llama_batch_get_one(tokens.data() + i, std::min(1024, end - i));
         if (llama_decode(ctx, batch) != 0 || c.invalid) return false;
         llama_synchronize(ctx);
     }
-    if (!c.ops || !c.rows) return false;
+    if (!c.ops || !c.rows || (fixture && !c.captured)) return false;
     size_t unique = 0;
     for (const auto & layer : c.observed) unique += std::count_if(layer.second.begin(), layer.second.end(), [](uint64_t t) { return t > 0; });
     std::printf("%s tokens=%d ops=%llu assignments=%llu unpadded24=%llu grouped4=%llu leftover_tiles=%llu peak=%d bucket_rows=%llu,%llu,%llu,%llu,%llu\n",
@@ -121,7 +159,12 @@ static bool run(llama_context * ctx, std::vector<llama_token> & tokens, int end,
 }
 
 int main(int argc, char ** argv) {
-    if (argc != 6) return 2; // model, LoRA, prose, code, short appended tool result
+    if (argc != 6 && argc != 7) return 2; // optional temporary fixture from the cold code pass
+    std::ofstream fixture;
+    if (argc == 7) {
+        fixture.open(argv[6], std::ios::binary);
+        if (!fixture) return 1;
+    }
     llama_backend_init();
     auto mp = llama_model_default_params();
     ggml_backend_dev_t none[] = {nullptr};
@@ -145,7 +188,7 @@ int main(int argc, char ** argv) {
     float scale = 1;
     if (!ctx || llama_set_adapters_lora(ctx.get(), &adapter, 1, &scale)) return 1;
     layer_tiles train;
-    for (int p = 3; p < argc; ++p) {
+    for (int p = 3; p < 6; ++p) {
         std::ifstream in(argv[p]);
         const std::string text((std::istreambuf_iterator<char>(in)), {});
         if (text.empty() || text.size() > 262144) return 1;
@@ -156,8 +199,12 @@ int main(int argc, char ** argv) {
         if (llama_tokenize(vocab, text.data(), text.size(), tokens.data(), size, p != 5, false) != size) return 1;
         if (p != 5) llama_memory_clear(llama_get_memory(ctx.get()), true);
         const int n = std::min(size, p == 3 ? 1024 : p == 4 ? 2048 : 192);
-        if (!run(ctx.get(), tokens, n, c, p == 3 ? "cold_prose" : p == 4 ? "cold_code" : "warm_append", p > 3 ? &train : nullptr)) return 1;
+        if (!run(ctx.get(), tokens, n, c, p == 3 ? "cold_prose" : p == 4 ? "cold_code" : "warm_append", p > 3 ? &train : nullptr, argc == 7 && p == 4 ? &fixture : nullptr)) return 1;
         if (p == 3) train = std::move(c.observed);
+    }
+    if (argc == 7) {
+        fixture.close();
+        if (!fixture) return 1;
     }
     return 0;
 }
