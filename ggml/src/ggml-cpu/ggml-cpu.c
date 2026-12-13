@@ -1506,7 +1506,7 @@ static void ggml_compute_forward_mul_mat_one_chunk(
     if (ggml_cpu_q6_pair_enabled && !params->use_ref && type == GGML_TYPE_Q6_K &&
         ggml_get_op_params_i32(dst, 0) != GGML_PREC_F32 &&
         num_rows_per_vec_dot == 1 && vec_dot_type == GGML_TYPE_Q8_K &&
-        ne11 == 4 && ne02 == 1 && ne03 == 1 && ne12 == 1 && ne13 == 1 &&
+        (ne11 == 2 || ne11 == 4) && ne02 == 1 && ne03 == 1 && ne12 == 1 && ne13 == 1 &&
         ggml_is_contiguous(src0) && ggml_is_contiguous(dst)) {
         for (int64_t row = ir0_start; row < ir0_end; row += 16) {
             int64_t col = ir1_start;
