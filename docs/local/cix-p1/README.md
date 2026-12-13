@@ -10,6 +10,8 @@ Armbian AArch64 host with a CIX P1 SoC: eight Cortex-A720 cores, four Cortex-A52
 
 ## Reports
 
+* [Zhouyi prefill on CIX P1](qwen4-zhouyi-serving.md) -- actual prompt routes, packed-weight budgets and the checks required before enabling a prefill-only route.
+
 * [Zhouyi expert operator screen, 13 December 2026](../../../benchmarks/cix-p1/qwen4-zhouyi/README.md) -- the device-gated Q4_K matrix unit won on tile-aligned prefill fixtures with resident weights. The vector split lost on decode; serving stayed on CPU.
 
 * [Ranked suffix lookup, 12 December 2026](qwen4-suffix-mtp-20261211.md#production-default-ranked-suffix-lookup) -- measured gains on whole-file writes, the concurrent short-edit trade-off, and the production profile.

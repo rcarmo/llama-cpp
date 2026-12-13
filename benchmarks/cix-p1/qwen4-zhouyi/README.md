@@ -105,7 +105,7 @@ bash benchmarks/cix-p1/qwen4-zhouyi/run-cix.sh --load --matrix 96 113 8 q4m
 
 The absent-device run checked both strict refusal and CPU fallback. The trial driver was unloaded, boot files and the serving PID were unchanged, local and LAN health passed, and all four 131072-token slots remained configured. Temporary dependencies and build output were removed.
 
-A prefill candidate would keep IQ4_XS gate/up and model state on CPU and use the matrix unit only for eligible Q4_K rows. It needs real router occupancy data, bounded weight residency, prompt latency and continuation checks. These experiments did not measure complete prompts, concurrent requests, `q4f` or thermal behaviour.
+A prefill candidate would keep IQ4_XS gate/up and model state on CPU and use the matrix unit only for eligible Q4_K rows. The [serving note](../../../docs/local/cix-p1/qwen4-zhouyi-serving.md) records real prompt routing, the weight budget and deployment checks. These operator tests did not measure complete prompts, concurrent requests, `q4f` or thermal behaviour.
 
 ## Prior-feature reuse checklist
 
