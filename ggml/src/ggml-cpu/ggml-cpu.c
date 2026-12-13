@@ -83,6 +83,7 @@
 static bool ggml_cpu_q6_pair_enabled = false;
 #if defined(__AVX2__) && defined(__AVXVNNI__) && defined(__FMA__)
 static bool ggml_cpu_q8_projection_pair_enabled = false;
+static bool ggml_cpu_q8_pair2_enabled = false;
 
 static bool ggml_cpu_q8_projection_pair_shape(const struct ggml_tensor * w) {
     const bool query = w->ne[0] == 2304 && w->ne[1] == 3072;
@@ -1482,6 +1483,34 @@ static void ggml_compute_forward_mul_mat_one_chunk(
     const size_t src1_col_stride = src1_cont || src1->type != vec_dot_type ? row_size : nb11;
 
 #if defined(__AVX2__) && defined(__AVXVNNI__) && defined(__FMA__)
+    if (ggml_cpu_q8_pair2_enabled && !params->use_ref && type == GGML_TYPE_Q8_0 &&
+        ggml_get_op_params_i32(dst, 0) == GGML_PREC_UNDEFINED &&
+        num_rows_per_vec_dot == 1 && vec_dot_type == GGML_TYPE_Q8_0 &&
+        (src1->type == GGML_TYPE_F32 || src1->type == GGML_TYPE_Q8_0) &&
+        ne11 == 2 && ne02 == 1 && ne03 == 1 && ne12 == 1 && ne13 == 1 &&
+        ir1_start == 0 && ir1_end == 2 &&
+        src1_cont && ggml_is_contiguous(src0) && ggml_is_contiguous(dst)) {
+        const block_q8_0 * weights = src0->data;
+        float * out = dst->data;
+        const size_t x_stride = nb01 / sizeof(block_q8_0);
+        for (int64_t r = ir0_start; r + 1 < ir0_end; r += 2) {
+            float sums[4];
+            ggml_vec_dot_q8_0_q8_0_pair2(ne00, sums, weights + r * x_stride, x_stride,
+                    wdata, src1_col_stride / sizeof(block_q8_0));
+            out[r + 0 * ne0]     = sums[0];
+            out[r + 1 + 0 * ne0] = sums[1];
+            out[r + 1 * ne0]     = sums[2];
+            out[r + 1 + 1 * ne0] = sums[3];
+        }
+        if ((ir0_end - ir0_start) & 1) {
+            const int64_t r = ir0_end - 1;
+            vec_dot(ne00, out + r, 0, weights + r * x_stride, 0, wdata, 0, 1);
+            vec_dot(ne00, out + r + ne0, 0, weights + r * x_stride, 0,
+                    (const char *) wdata + src1_col_stride, 0, 1);
+        }
+        return;
+    }
+
     if (ggml_cpu_q8_projection_pair_enabled && !params->use_ref && type == GGML_TYPE_Q8_0 &&
         ggml_get_op_params_i32(dst, 0) == GGML_PREC_UNDEFINED &&
         num_rows_per_vec_dot == 1 && vec_dot_type == GGML_TYPE_Q8_0 &&
@@ -4514,8 +4543,10 @@ void ggml_cpu_init(void) {
 
 #if defined(__AVX2__) && defined(__AVXVNNI__) && defined(__FMA__)
         {
-            const char * env = getenv("GGML_CPU_Q8_PROJECTION_PAIR");
-            ggml_cpu_q8_projection_pair_enabled = env != NULL && strcmp(env, "1") == 0;
+            const char * projection = getenv("GGML_CPU_Q8_PROJECTION_PAIR");
+            ggml_cpu_q8_projection_pair_enabled = projection != NULL && strcmp(projection, "1") == 0;
+            const char * pair2 = getenv("GGML_CPU_Q8_PAIR2");
+            ggml_cpu_q8_pair2_enabled = pair2 != NULL && strcmp(pair2, "1") == 0;
         }
 #endif
 

@@ -57,6 +57,8 @@ void ggml_vec_dot_q8_0_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const voi
 #if defined(__AVX2__) && defined(__AVXVNNI__) && defined(__FMA__)
 void ggml_vec_dot_q8_0_q8_0_pair(int n, float * GGML_RESTRICT s, const void * GGML_RESTRICT vx,
                                size_t stride, const void * GGML_RESTRICT vy);
+void ggml_vec_dot_q8_0_q8_0_pair2(int n, float * GGML_RESTRICT s, const void * GGML_RESTRICT vx,
+                                  size_t x_stride, const void * GGML_RESTRICT vy, size_t y_stride);
 #endif
 
 void ggml_vec_dot_mxfp4_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
