@@ -159,10 +159,11 @@ static bool run(llama_context * ctx, std::vector<llama_token> & tokens, int end,
 }
 
 int main(int argc, char ** argv) {
-    if (argc != 6 && argc != 7) return 2; // optional temporary fixture from the cold code pass
+    const bool fixture_only = argc == 6 && std::strcmp(argv[3], "--fixture-only") == 0;
+    if (argc != 6 && argc != 7) return 2;
     std::ofstream fixture;
-    if (argc == 7) {
-        fixture.open(argv[6], std::ios::binary);
+    if (fixture_only || argc == 7) {
+        fixture.open(argv[fixture_only ? 5 : 6], std::ios::binary);
         if (!fixture) return 1;
     }
     llama_backend_init();
@@ -188,7 +189,7 @@ int main(int argc, char ** argv) {
     float scale = 1;
     if (!ctx || llama_set_adapters_lora(ctx.get(), &adapter, 1, &scale)) return 1;
     layer_tiles train;
-    for (int p = 3; p < 6; ++p) {
+    for (int p = fixture_only ? 4 : 3; p < (fixture_only ? 5 : 6); ++p) {
         std::ifstream in(argv[p]);
         const std::string text((std::istreambuf_iterator<char>(in)), {});
         if (text.empty() || text.size() > 262144) return 1;
@@ -198,11 +199,13 @@ int main(int argc, char ** argv) {
         std::vector<llama_token> tokens(size);
         if (llama_tokenize(vocab, text.data(), text.size(), tokens.data(), size, p != 5, false) != size) return 1;
         if (p != 5) llama_memory_clear(llama_get_memory(ctx.get()), true);
-        const int n = std::min(size, p == 3 ? 1024 : p == 4 ? 2048 : 192);
-        if (!run(ctx.get(), tokens, n, c, p == 3 ? "cold_prose" : p == 4 ? "cold_code" : "warm_append", p > 3 ? &train : nullptr, argc == 7 && p == 4 ? &fixture : nullptr)) return 1;
+        const int n = std::min(size, fixture_only || p == 3 ? 1024 : p == 4 ? 2048 : 192);
+        if (!run(ctx.get(), tokens, n, c, p == 3 ? "cold_prose" : p == 4 ? "cold_code" : "warm_append",
+                    !fixture_only && p > 3 ? &train : nullptr,
+                    fixture.is_open() && p == 4 ? &fixture : nullptr)) return 1;
         if (p == 3) train = std::move(c.observed);
     }
-    if (argc == 7) {
+    if (fixture.is_open()) {
         fixture.close();
         if (!fixture) return 1;
     }

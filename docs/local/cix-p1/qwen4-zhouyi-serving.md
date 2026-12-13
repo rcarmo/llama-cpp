@@ -18,7 +18,7 @@ At 660,480 packed bytes per expert, duplicating all 256 down experts in each of 
 
 ### Reproduce the route counts
 
-[`route-screen.cpp`][route] takes the two-shard GGUF path, LoRA adapter path, training text, cold code and append. Build with the installed runtime's matching `include` and `ggml/include` headers and link its absolute `libllama.so` and `libggml-base.so` paths. Keep the matching bundle on `LD_LIBRARY_PATH`. The training text was `qwen4-service-runbook.md`; cold code was the first 24,000 bytes of `ggml/src/ggml-cpu/ggml-cpu.c`; the append was `tools/moe-trace/moe-trace.cpp`. The probe caps the token counts as shown above. Use an owned project run directory and an isolated or idle benchmark instance, since a second model context competes for memory with serving.
+[`route-screen.cpp`][route] takes the two-shard GGUF path, LoRA adapter path, training text, cold code and append. Build with the installed runtime's matching `include` and `ggml/include` headers and link its absolute `libllama.so` and `libggml-base.so` paths. Keep the matching bundle on `LD_LIBRARY_PATH`. The training text was `qwen4-service-runbook.md`; cold code was the first 24,000 bytes of `ggml/src/ggml-cpu/ggml-cpu.c`; the append was `tools/moe-trace/moe-trace.cpp`. The probe caps the token counts as shown above. For just the first code microbatch, pass `MODEL LORA --fixture-only CODE TILE` instead. Use an owned project run directory and an isolated or idle benchmark instance, since a second model context competes for memory with serving.
 
 ## Remappable weights
 
@@ -41,7 +41,17 @@ The optional sixth argument to `route-screen.cpp` writes one 196,624-byte fixtur
 
 The fixture selected experts 14, 22, 23 and 24. Across seven scored repetitions, the native matrix path took **1.394 ms vs 1.763 ms** on the installed CPU graph (21% less wall time); host CPU fell from 8.857 to 1.402 ms (84%). Bulk readback took 0.465 ms. Weight preparation and upload took 72.2 ms outside the timer. The timings start from pre-gathered rows and exclude full-graph scatter and CPU remainder work.
 
-Relative RMS error was 0.0876% against the independent FP16-input reference, but **2.18% against the native CPU graph**, which quantises activations to Q8_K. The CPU graph itself differed by 2.18% from the float64/F32-input reference. The synthetic held-out test did not expose a gap this large. Before building a serving route, compare matrix input reconstructed from the CPU's Q8_K blocks against the direct FP16 route; charge the packing cost and check downstream logits and continuations. The replay alone does not establish interchangeable output.
+Relative RMS error was 0.0876% against the independent FP16-input reference, but **2.18% against the native CPU graph**, which quantises activations to Q8_K. The CPU graph itself differed by 2.18% from the float64/F32-input reference. The synthetic held-out test did not expose a gap this large.
+
+A follow-up replay compared direct FP16 input with FP16 reconstructed from the native CPU's Q8_K blocks. The float64 reference using reconstructed Q8_K agreed with the native CPU graph to 7.47e-8 relative RMS, isolating the original gap to the activation representation on this fixture.
+
+| Arm | Wall time | Host CPU | Relative RMS vs native CPU |
+| --- | ---: | ---: | ---: |
+| Native CPU graph | 1.705 ms | 8.783 ms | -- |
+| Zhouyi, direct FP16 | 1.315 ms | 1.323 ms | 2.181% |
+| Zhouyi, reconstructed Q8_K rounded to FP16 | 1.418 ms | 1.425 ms | 0.0879% |
+
+Seven scored repetitions followed two warm-ups. Reconstructing Q8_K cost 0.087 ms per group and is included in the 1.418 ms. The reconstructed path was 16.8% faster than the CPU graph and used 83.8% less host CPU with weights resident. Worst relative RMS error against its own FP16-input reference was 0.0857%. Readback took 0.455 ms; route gathering, output scatter and CPU remainder work were outside the timer. These results cover one set of four layer-1 experts. They do not set a logit tolerance or establish continuation parity. The module unloaded and the original boot, serving PID and health were verified.
 
 ## First serving candidate
 
