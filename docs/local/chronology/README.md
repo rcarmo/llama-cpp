@@ -4,6 +4,8 @@ The dated campaigns below are the quickest way to see what superseded what. Unda
 
 ## 2026-12
 
+* 2026-12-13 -- [Qwen4 Q4_K down projections on Zhouyi](../../../benchmarks/cix-p1/qwen4-zhouyi/README.md#held-out-expert-groups): 23–34% lower operator latency with resident weights on held-out experts. Serving stayed on CPU.
+
 * 2026-12-11 -- [Qwen4 GSQ-RCO on Sigma](../intel-i5-1340p/qwen4-gsq-20261211.md): CPU smoke, agentic ladder and packed kernel screen.
 
 * 2026-12-11 -- [Qwen4 suffix lookup on CIX P1](../cix-p1/qwen4-suffix-mtp-20261211.md): adaptive suffix drafts with MTP fallback; +15.5% pooled decode across two complete tool-and-edit sessions.
