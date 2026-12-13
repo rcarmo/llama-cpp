@@ -7,6 +7,12 @@
 extern "C" {
 #endif
 
+    // Four 24-row tiles. Input/output are head-major, then row-major.
+    typedef bool (*ggml_cpu_q4_tile_fn)(void * user, const char * weight_name,
+                                      const int32_t experts[4], const void * q8k, float * result);
+    typedef void (*ggml_cpu_q4_tile_set_fn)(ggml_cpu_q4_tile_fn fn, void * user);
+    GGML_BACKEND_API void ggml_cpu_set_q4_tile_callback(ggml_cpu_q4_tile_fn fn, void * user);
+
     // the compute plan that needs to be prepared for ggml_graph_compute()
     // since https://github.com/ggml-org/ggml/issues/287
     struct ggml_cplan {
@@ -22,6 +28,8 @@ extern "C" {
 
         // use only reference implementations
         bool use_ref;
+        ggml_cpu_q4_tile_fn q4_tile;
+        void * q4_tile_user;
     };
 
     // numa strategies

@@ -1,6 +1,6 @@
 # Zhouyi prefill on CIX P1
 
-Qwen4's prompt router produces enough large Q4_K down-projection batches to test Zhouyi during prefill. The held-out operator tests cut wall time by 23–34% with resident weights. The code is a standalone diagnostic; `llama-server` still runs on CPU.
+Qwen4's prompt router produces enough large Q4_K down-projection batches to test Zhouyi during prefill. The held-out operator tests cut wall time by 23–34% with resident weights. An opt-in `llama-server` trial ran a real Qwen4 prompt on Zhouyi and fell back to CPU when the worker socket disappeared. The trial showed no request-level speedup. Production still runs on CPU.
 
 ## Prompt routing and memory
 
@@ -53,7 +53,17 @@ A follow-up replay compared direct FP16 input with FP16 reconstructed from the n
 
 Seven scored repetitions followed two warm-ups. Reconstructing Q8_K cost 0.087 ms per group and is included in the 1.418 ms. The reconstructed path was 16.8% faster than the CPU graph and used 83.8% less host CPU with weights resident. Worst relative RMS error against its own FP16-input reference was 0.0857%. Readback took 0.455 ms; route gathering, output scatter and CPU remainder work were outside the timer. These results cover one set of four layer-1 experts. They do not set a logit tolerance or establish continuation parity. The module unloaded and the original boot, serving PID and health were verified.
 
-## First serving candidate
+## Serving trial
+
+`LLAMA_ZHOUYI_SOCKET` enables the experimental server path when `/dev/aipu` is present and the socket is private and owned by the serving user. The CPU graph sends one group of four 24-row tiles per eligible Q4_K down projection. It uses the native Q8_K activation blocks and applies output scales after the accelerator result is scattered. A missing socket, profile miss, invalid result or 12 ms transport deadline leaves those rows on CPU. The worker exits on a device error and does not retry the job. Decode, mixed batches and short prompt slices stay on CPU.
+
+The trial worker stores one fixed four-expert tuple per configured layer. It can only serve requests whose selected experts match that tuple. This has less coverage than the 32-expert profile above. `run-cix.sh --load --worker-smoke` ran three successful real jobs and one profile miss; warm round trips were 1.92 and 2.00 ms, with less than 0.098% RMS error versus the CPU graph. The round trip is longer than the 1.705 ms native CPU tile in the earlier replay, although the two trials used different inputs and CPU placement. The CPU graph also waits for the worker before starting the remaining rows.
+
+On CIX, one prompt-only request hit the worker in a three-arm same-binary test with the socket absent, present and absent again. All arms returned the same eight greedy token IDs. Prefill for the 1024-token code prompt took **20.03 / 20.15 / 20.31 s**; the enabled arm was 0.1% faster than the mean of the controls, within their spread. The enabled arm took 0.980 s for eight-token decode versus 0.914 and 0.903 s for the controls. That is a short, noisy sample, and decode did not use the worker. Removing the socket restored CPU-only dispatch without restarting the test server. This trial did not cover worker death during a job, long requests or mixed slots, and did not include release CPU and allocation profiles. The module unloaded and the original boot, CPU serving PID and health were verified.
+
+The next comparison should remove the synchronous socket copy and wait from the critical path before raising coverage. Measure shared buffers and CPU remainder overlap against the same CPU build; then rerun the request comparison. Increasing the number of serial calls with the current protocol has no demonstrated benefit.
+
+## Promotion checks
 
 * Start with one target context. Keep the CPU-owned Q8_0 cache, recurrent/indexer state, LoRA, IQ4_XS gate/up, ranked suffix lookup, and MTP where they are. Reuse the server's `is_prompt` row information to mark prompt-only work. Width is not a phase marker: mixed batches and suffix verification also have multiple rows. Initially leave mixed batches, short remainders and unqualified shapes on CPU. Include the phase in graph reuse decisions if it changes placement.
 * Target the Q4_K routed down projection after CPU routing. Select full 24-row tiles with ready weights and batch enough work to use the matrix unit. Keep the CPU result order and existing scales and reductions. Measure the actual costs of gathering inputs, mapping weights, synchronising, bulk readback and scattering output. An eligible tile or available character device alone does not establish a win.

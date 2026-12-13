@@ -566,6 +566,19 @@ typedef pthread_mutex_t    ggml_mutex_t;
 
 #endif
 
+#if defined(_MSC_VER)
+#define GGML_Q4_LOCAL __declspec(thread)
+#else
+#define GGML_Q4_LOCAL _Thread_local
+#endif
+static GGML_Q4_LOCAL ggml_cpu_q4_tile_fn q4_tile;
+static GGML_Q4_LOCAL void * q4_tile_user;
+
+void ggml_cpu_set_q4_tile_callback(ggml_cpu_q4_tile_fn fn, void * user) {
+    q4_tile = fn;
+    q4_tile_user = user;
+}
+
 // Threadpool def
 struct ggml_threadpool {
     ggml_mutex_t mutex;       // mutex for cond.var
@@ -591,6 +604,7 @@ struct ggml_threadpool {
     uint32_t     poll;        // Polling level (0 - no polling)
 
     enum ggml_status ec;
+    int q4_tile_skip[256];
 };
 
 // Per-thread state
@@ -2240,15 +2254,57 @@ static void ggml_compute_forward_mul_mat_id(
 
     ggml_barrier(params->threadpool);
 
+    const struct ggml_cplan * plan = params->threadpool->cplan;
+    const bool q4_offload = plan->q4_tile && !params->use_ref && type == GGML_TYPE_Q4_K &&
+        src1->type == GGML_TYPE_F32 && vec_dot_type == GGML_TYPE_Q8_K && ne00 == 512 && ne01 == 2048 &&
+        n_as == 256 && n_ids == 8 && ne11 == 8 && ids->ne[1] >= 96 &&
+        strstr(src0->name, ".ffn_down_exps.weight") != NULL;
+    int * skip = params->threadpool->q4_tile_skip;
+    if (q4_offload) {
+        if (ith == 0) {
+            memset(skip, 0, sizeof(params->threadpool->q4_tile_skip));
+            int32_t experts[4];
+            int heads = 0;
+            for (int e = 0; e < n_as && heads < 4; ++e) {
+                if (matrix_row_counts[e] >= 24) experts[heads++] = e;
+            }
+            if (heads == 4) {
+                block_q8_K input[4*24*2];
+                float * result = malloc(4*24*2048*sizeof(float));
+                if (result) {
+                    for (int h = 0; h < 4; ++h) {
+                        for (int j = 0; j < 24; ++j) {
+                            const struct mmid_row_mapping rm = MMID_MATRIX_ROW(experts[h], j);
+                            const size_t row = rm.i1 + rm.i2*ne11;
+                            memcpy(input + (h*24 + j)*2, (const char *)params->wdata + row*2*sizeof(block_q8_K), 2*sizeof(block_q8_K));
+                        }
+                    }
+                    if (plan->q4_tile(plan->q4_tile_user, src0->name, experts, input, result)) {
+                        for (int h = 0; h < 4; ++h) {
+                            for (int j = 0; j < 24; ++j) {
+                                const struct mmid_row_mapping rm = MMID_MATRIX_ROW(experts[h], j);
+                                memcpy((char *)dst->data + rm.i1*nb1 + rm.i2*nb2, result + (h*24 + j)*2048, 2048*sizeof(float));
+                            }
+                            skip[experts[h]] += 24;
+                        }
+                    }
+                    free(result);
+                }
+            }
+        }
+        ggml_barrier(params->threadpool);
+    }
+
     for (int cur_a = 0; cur_a < n_as; ++cur_a) {
-        const int64_t cne1 = matrix_row_counts[cur_a];
+        const int64_t offset = q4_offload ? skip[cur_a] : 0;
+        const int64_t cne1 = matrix_row_counts[cur_a] - offset;
 
         if (cne1 == 0) {
             continue;
         }
 
         // tiled takes over if profitable for this expert (see tiled.h)
-        if (ggml_compute_forward_mul_mat_id_tiled(params, dst, cur_a, cne1, (const int32_t *) &MMID_MATRIX_ROW(cur_a, 0), tiled_scratch)) {
+        if (ggml_compute_forward_mul_mat_id_tiled(params, dst, cur_a, cne1, (const int32_t *) &MMID_MATRIX_ROW(cur_a, offset), tiled_scratch)) {
             continue;
         }
 
@@ -2294,7 +2350,7 @@ static void ggml_compute_forward_mul_mat_id(
 
             ggml_compute_forward_mul_mat_id_one_chunk(
                 dst, src0, src1, ids, cur_a,
-                ir0_start, ir0_end, ir1_start, ir1_end,
+                ir0_start, ir0_end, ir1_start + offset, ir1_end + offset,
                 src0_cur, matrix_rows, row_size, src1_cont, wdata, params->use_ref
             );
 
@@ -3636,6 +3692,8 @@ struct ggml_cplan ggml_graph_plan(
     cplan.n_threads  = MIN(max_tasks, n_threads);
     cplan.work_size  = work_size;
     cplan.work_data  = NULL;
+    cplan.q4_tile = q4_tile;
+    cplan.q4_tile_user = q4_tile_user;
 
     return cplan;
 }
