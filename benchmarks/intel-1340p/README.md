@@ -2,13 +2,15 @@
 
 This directory is the raw evidence spine for the `sigma` work. It covers the July Qwen CPU/Vulkan campaign, the August Maple and Ornith/Gemma studies, the September Gemma optimisation series and the later Intel Xe handoff work.
 
-**Sigma status, 25 November 2026:** Inkling 2 Mini is the active CPU service. Bonsai 2.5 PTQ1 is experimental and undeployed. See [current operating status](../../docs/local/intel-i5-1340p/sigma-model-serving.md) and [Bonsai 2.5 CPU/Iris Xe evidence](bonsai25-ptq1-20261125/README.md).
+**Sigma status, 13 December 2026:** Qwen4-35B-A3B GSQ-RCO is the active Vulkan-prefill/CPU-MTP service. The accepted stack uses IQ3_S, Q6_K, Q8_0 and Q5_K CPU pairing and is recorded in [the stacked-decode deployment](qwen4-stacked-decode-20261213/README.md). See [current operating status](../../docs/local/intel-i5-1340p/sigma-model-serving.md).
 
 ## Upstream integration
 
 * [23 October 2026 upstream sync](upstream-sync-20261023/README.md): CPU regressions and CPU/Vulkan compilation; no model downloads or service changes
 
 ## Start here
+
+* [Qwen4 GSQ-RCO stacked CPU decode deployment, 13 December 2026](qwen4-stacked-decode-20261213/README.md) -- IQ3_S gather, Q6_K/Q8_0/Q5_K pairing, corrected repeated short controls, exactness and live rollback state.
 
 * [Qwen4 GSQ-RCO CPU and agentic measurements](qwen4-gsq-20261211/README.md).
 

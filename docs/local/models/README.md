@@ -1,12 +1,12 @@
 # Model navigation
 
-**Sigma status, 25 November 2026:** Inkling 2 Mini is the active CPU service. Bonsai 2.5 PTQ1 is experimental and undeployed. See [current operating status](../intel-i5-1340p/sigma-model-serving.md) and [Bonsai 2.5 CPU/Iris Xe evidence](../../../benchmarks/intel-1340p/bonsai25-ptq1-20261125/README.md).
+**Sigma status, 13 December 2026:** Qwen4-35B-A3B GSQ-RCO is the active Vulkan-prefill/CPU-MTP service. See [the accepted stacked-decode deployment](../../../benchmarks/intel-1340p/qwen4-stacked-decode-20261213/README.md) and [current operating status](../intel-i5-1340p/sigma-model-serving.md).
 
 The same work can be read by model family instead of by host. That matters whenever one model appears on more than one machine or when a newer report keeps an older one only as rollback context.
 
 ## Qwen
 
-* Qwen4-35B-A3B: [Sigma GSQ-RCO CPU tests and kernel](../intel-i5-1340p/qwen4-gsq-20261211.md).
+* Qwen4-35B-A3B: [Sigma GSQ-RCO CPU tests and kernel](../intel-i5-1340p/qwen4-gsq-20261211.md), then [stacked IQ3_S/Q6_K/Q8_0/Q5_K decode deployment](../../../benchmarks/intel-1340p/qwen4-stacked-decode-20261213/README.md).
 
 * Qwen4 35B-A3B
   * CIX P1: [CPU profile, kernel optimization and MTP service](../cix-p1/qwen4-35b-a3b-20261205.md), [hybrid placement, hot-expert eviction and UD-IQ4_XS](../cix-p1/qwen4-hybrid-20261206.md), [AArch64 kernels and build settings](../cix-p1/qwen4-cpu-kernels-20261207.md), [DFlash2 drafter](../cix-p1/qwen4-dflash2-20261208.md) ([evidence](../../../benchmarks/cix-p1/qwen4-cpu-kernels-20261207/README.md)), [evidence](../../../benchmarks/cix-p1/qwen4-35b-a3b-20261205/README.md) and [hybrid evidence](../../../benchmarks/cix-p1/qwen4-35b-a3b-hybrid-20261206/README.md)

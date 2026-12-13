@@ -2,7 +2,7 @@
 
 This subtree collects the local work on `sigma`: Intel Core i5-1340P, 31 GiB RAM, and a lot of CPU-first experiments that spilled across Qwen, Ornith, Gemma, Maple and later Intel Xe handoff work. The old flat `docs/` list made it too easy to lose chronology, so the benchmark-heavy material is now linked from one page.
 
-**Sigma status, 25 November 2026:** Inkling 2 Mini is the active CPU service. Bonsai 2.5 PTQ1 is experimental and undeployed. See [current operating status](sigma-model-serving.md) and [Bonsai 2.5 CPU/Iris Xe evidence](../../../benchmarks/intel-1340p/bonsai25-ptq1-20261125/README.md).
+**Sigma status, 13 December 2026:** Qwen4-35B-A3B GSQ-RCO is the active Vulkan-prefill/CPU-MTP service. The accepted IQ3_S/Q6_K/Q8_0/Q5_K stack is recorded in [the stacked-decode deployment](../../../benchmarks/intel-1340p/qwen4-stacked-decode-20261213/README.md). See [current operating status](sigma-model-serving.md).
 
 ## Retained roles and runbooks
 
@@ -12,6 +12,8 @@ This subtree collects the local work on `sigma`: Intel Core i5-1340P, 31 GiB RAM
 * [Ornith 1.0 runbook](intel-1340p-ornith-runbook.md) and [Ornith 1.5 provider](ornith-1.5-local-provider-runbook.md) -- retained disabled profiles and rollback references.
 
 ## Campaigns and design notes
+
+* [Qwen4 GSQ-RCO stacked decode deployment](../../../benchmarks/intel-1340p/qwen4-stacked-decode-20261213/README.md) -- IQ3_S gather, Q6_K/Q8_0/Q5_K pairing, exact output checks, corrected repeated controls and live rollback state.
 
 * [Qwen4 GSQ-RCO CPU tests](qwen4-gsq-20261211.md) -- trained model checks, agentic replay and the opt-in packed AVX-VNNI prototype.
 
