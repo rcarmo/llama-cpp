@@ -385,6 +385,13 @@ if (TARGET ggml-cpu AND NOT GGML_BACKEND_DL)
         -DTEST_EXE=$<TARGET_FILE:test-q6-pair>
         -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}
         -P ${CMAKE_CURRENT_SOURCE_DIR}/test-q6-pair.cmake)
+    add_executable(test-q8-pair2 test-q8-pair2.cpp)
+    target_include_directories(test-q8-pair2 PRIVATE ${PROJECT_SOURCE_DIR}/ggml/src)
+    target_link_libraries(test-q8-pair2 PRIVATE ggml ggml-cpu)
+    add_test(NAME test-q8-pair2 COMMAND ${CMAKE_COMMAND}
+        -DTEST_EXE=$<TARGET_FILE:test-q8-pair2>
+        -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/test-q8-pair2.cmake)
 endif()
 if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-kv-handoff.cpp)

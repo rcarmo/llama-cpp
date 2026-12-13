@@ -1673,6 +1673,38 @@ void ggml_vec_dot_q8_0_q8_0_pair(int n, float * GGML_RESTRICT s, const void * GG
     s[0] = hsum_float_8(acc0);
     s[1] = hsum_float_8(acc1);
 }
+
+// Two weight rows x two activation rows. Strides are in blocks.
+void ggml_vec_dot_q8_0_q8_0_pair2(int n, float * GGML_RESTRICT s, const void * GGML_RESTRICT vx,
+                                  size_t x_stride, const void * GGML_RESTRICT vy, size_t y_stride) {
+    assert(n % QK8_0 == 0);
+    const block_q8_0 * GGML_RESTRICT x0 = vx;
+    const block_q8_0 * x1 = x0 + x_stride;
+    const block_q8_0 * y0 = vy;
+    const block_q8_0 * y1 = y0 + y_stride;
+    __m256 acc00 = _mm256_setzero_ps();
+    __m256 acc10 = _mm256_setzero_ps();
+    __m256 acc01 = _mm256_setzero_ps();
+    __m256 acc11 = _mm256_setzero_ps();
+    for (int i = 0; i < n / QK8_0; ++i) {
+        const __m256i qx0 = _mm256_loadu_si256((const __m256i *) x0[i].qs);
+        const __m256i qx1 = _mm256_loadu_si256((const __m256i *) x1[i].qs);
+        const __m256i qy0 = _mm256_loadu_si256((const __m256i *) y0[i].qs);
+        const __m256i qy1 = _mm256_loadu_si256((const __m256i *) y1[i].qs);
+        const float dx0 = GGML_CPU_FP16_TO_FP32(x0[i].d);
+        const float dx1 = GGML_CPU_FP16_TO_FP32(x1[i].d);
+        const float dy0 = GGML_CPU_FP16_TO_FP32(y0[i].d);
+        const float dy1 = GGML_CPU_FP16_TO_FP32(y1[i].d);
+        acc00 = _mm256_fmadd_ps(_mm256_set1_ps(dx0 * dy0), mul_sum_i8_pairs_float(qx0, qy0), acc00);
+        acc10 = _mm256_fmadd_ps(_mm256_set1_ps(dx1 * dy0), mul_sum_i8_pairs_float(qx1, qy0), acc10);
+        acc01 = _mm256_fmadd_ps(_mm256_set1_ps(dx0 * dy1), mul_sum_i8_pairs_float(qx0, qy1), acc01);
+        acc11 = _mm256_fmadd_ps(_mm256_set1_ps(dx1 * dy1), mul_sum_i8_pairs_float(qx1, qy1), acc11);
+    }
+    s[0] = hsum_float_8(acc00);
+    s[1] = hsum_float_8(acc10);
+    s[2] = hsum_float_8(acc01);
+    s[3] = hsum_float_8(acc11);
+}
 #endif
 
 void ggml_vec_dot_tq1_0_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
