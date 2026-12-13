@@ -35,6 +35,8 @@ function(ggml_add_cpu_backend_variant_impl tag_name)
         ggml-cpu/hbm.h
         ggml-cpu/quants.c
         ggml-cpu/quants.h
+        ggml-cpu/q5-pair.cpp
+        ggml-cpu/q5-pair.h
         ggml-cpu/q6-pair.cpp
         ggml-cpu/q6-pair.h
         ggml-cpu/traits.cpp
