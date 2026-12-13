@@ -11,6 +11,8 @@ The same work can be read by model family instead of by host. That matters whene
 * Qwen4 35B-A3B
   * CIX P1: [CPU profile, kernel optimization and MTP service](../cix-p1/qwen4-35b-a3b-20261205.md), [hybrid placement, hot-expert eviction and UD-IQ4_XS](../cix-p1/qwen4-hybrid-20261206.md), [AArch64 kernels and build settings](../cix-p1/qwen4-cpu-kernels-20261207.md), [DFlash2 drafter](../cix-p1/qwen4-dflash2-20261208.md) ([evidence](../../../benchmarks/cix-p1/qwen4-cpu-kernels-20261207/README.md)), [evidence](../../../benchmarks/cix-p1/qwen4-35b-a3b-20261205/README.md) and [hybrid evidence](../../../benchmarks/cix-p1/qwen4-35b-a3b-hybrid-20261206/README.md)
 
+* Qwen4-35B-A3B: [CIX P1 Zhouyi Q4_K matrix-unit operator tests](../../../benchmarks/cix-p1/qwen4-zhouyi/README.md), measured 13 December 2026. CPU serving retained.
+
 * Qwen4-35B-A3B: [CIX P1 adaptive suffix drafting with MTP fallback](../cix-p1/qwen4-suffix-mtp-20261211.md), measured 11 December 2026.
 
 * Qwen4-35B-A3B: [RTX 3060 setup, web UI and tuning](../rtx3060/qwen4-35b-a3b-20261204.md), measured 4 December 2026.

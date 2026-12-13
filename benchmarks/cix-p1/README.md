@@ -4,6 +4,8 @@ Evidence for the Minisforum MS-R1 (CIX P1, 8x Cortex-A720 plus 4x Cortex-A520). 
 
 ## Campaigns
 
+* [Qwen4 Zhouyi expert operator screen, 13 December 2026](qwen4-zhouyi/README.md) -- device-gated vector and matrix-unit operators, held-out Q4_K prefill fixtures and transient driver rollback. CPU serving retained.
+
 * [Qwen4 DFlash2 drafter, 8 December 2026](qwen4-dflash2-20261208/README.md) -- conversion, tap and draft-length series, MTP comparison, slot-configuration cost and conversion script.
 
 * [Qwen4 CPU kernels and build settings, 7 December 2026](qwen4-cpu-kernels-20261207/README.md) -- short and long llama-bench series, MTP server workload, kernel error and KL checks, build and reproduction scripts.

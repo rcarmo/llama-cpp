@@ -10,6 +10,8 @@ Armbian AArch64 host with a CIX P1 SoC: eight Cortex-A720 cores, four Cortex-A52
 
 ## Reports
 
+* [Zhouyi expert operator screen, 13 December 2026](../../../benchmarks/cix-p1/qwen4-zhouyi/README.md) -- the device-gated Q4_K matrix unit won on tile-aligned prefill fixtures with resident weights. The vector split lost on decode; serving stayed on CPU.
+
 * [Ranked suffix lookup, 12 December 2026](qwen4-suffix-mtp-20261211.md#production-default-ranked-suffix-lookup) -- measured gains on whole-file writes, the concurrent short-edit trade-off, and the production profile.
 
 * [Qwen4 DFlash2 drafter, 8 December 2026](qwen4-dflash2-20261208.md) -- RadixArk DFlash2 converted to GGUF; Qwen4 DFlash tap corrected (acceptance about 22% to 40%); 1-token drafts reach 12.83-13.04 tok/s, below MTP's 12.99-14.15, so MTP stays. Runtime `5fd1bc2` deployed.
