@@ -4,7 +4,7 @@
 
 The path reuses Q6_K weight unpacking and scales across two Q8_K query columns. It keeps each output's integer correction, block FMA and horizontal reduction order. The original one-result vec_dot interface is unchanged. Unsupported builds and shapes use the existing route.
 
-Selection requires Q6_K weights, Q8_K activation precision, width 4, rank 2, contiguous weights/output, ordinary precision and non-reference execution. Activation conversion and GGML chunk ownership are unchanged. Odd column-chunk tails use the original one-column dot product. Explicit `GGML_PREC_F32`, other types/widths, padded weights and higher-rank tensors do not select the pair path. Strided query input remains supported through the existing conversion/stride rules.
+Selection requires Q6_K weights, Q8_K activation precision, width 2 or 4, rank 2, contiguous weights/output, ordinary precision and non-reference execution. Activation conversion and GGML chunk ownership are unchanged. Odd column-chunk tails use the original one-column dot product. Explicit `GGML_PREC_F32`, other types/widths, padded weights and higher-rank tensors do not select the pair path. Strided query input remains supported through the existing conversion/stride rules.
 
 Build and check:
 
@@ -14,7 +14,7 @@ cmake --build build --target test-q6-pair -j2
 ctest --test-dir build --output-on-failure -R '^test-q6-pair$'
 ```
 
-The test runs separate opt-in off/on processes and compares every output byte over 42 graph cases at 1 and 8 threads, including tails, strided query, direct Q8_K, padded weights, batch broadcast, explicit precision and another weight type. It prints both SHA256 hashes. Backend-DL configurations do not register this statically linked CPU test.
+The test runs separate opt-in off/on processes and compares every output byte over 42 graph cases at 1 and 8 threads. Widths 1, 2, 3, 4 and 5 cover paired two/four-column calls plus odd tails, together with strided query, direct Q8_K, padded weights, batch broadcast, explicit precision and another weight type. It prints both SHA256 hashes. Backend-DL configurations do not register this statically linked CPU test.
 
 The normal CMake CPU-only build passes all 42 OFF/ON cases with 5710 bit-identical floats (SHA256 `c67cf18881a9276643408605b27bb9fa7d53c24b992f0b58eceee3692d97325b`). Native and non-AVX builds of the changed helper/dispatcher also pass; other backend objects in that fallback check remain native. These checks establish numerical parity, not a speedup or full generic-backend qualification.
 
