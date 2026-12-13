@@ -1278,10 +1278,12 @@ private:
         const bool sigma_lan = env_truthy("LLAMA_SIGMA_GPU_PREFILL_LIVE") &&
             p.hostnames == std::vector<std::string>{"192.168.1.70"} && p.port == 11434 &&
             !getenv("LLAMA_SIGMA_TEST_PAUSE_HANDOFF") && !getenv("LLAMA_SIGMA_TEST_FAIL_HANDOFF");
+        const uint32_t n_ctx = llama_n_ctx(ctx_tgt);
+        const bool checked_context = n_ctx == 4096 || n_ctx == 131072;
         if ((!loopback && !sigma_lan) || p.n_parallel != 1 ||
             !dev || !cpu || !strstr(ggml_backend_dev_description(dev), "Iris(R) Xe") ||
             strcmp(arch, "qwen4exp") != 0 || llama_model_n_layer(model_tgt) != 40 ||
-            llama_model_n_layer_nextn(model_tgt) != 1 || llama_n_ctx(ctx_tgt) != 4096 ||
+            llama_model_n_layer_nextn(model_tgt) != 1 || !checked_context ||
             llama_n_batch(ctx_tgt) != 512 || llama_n_ubatch(ctx_tgt) != 256 ||
             p.n_gpu_layers != 0 || p.devices != std::vector<ggml_backend_dev_t>{nullptr} ||
             !p.no_kv_offload || !p.no_op_offload || p.fit_params || p.cache_ram_mib != 512 ||
