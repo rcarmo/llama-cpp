@@ -55,6 +55,21 @@ void expert_pack(int k, int width, const float * x, void * q) {
     for (int j = 0; j < width; ++j) pack(x + j*k, (char *) q + j*stride, k);
 }
 
+// Reconstruct the CPU dot kernel's input before the matrix unit rounds it to FP16.
+void expert_reconstruct_q8k(int k, int rows, const float * x, float * out) {
+    const ggml_from_float_t pack = ggml_get_type_traits_cpu(GGML_TYPE_Q8_K)->from_float;
+    for (int j = 0; j < rows; ++j) {
+        for (int b = 0; b < k; b += QK_K) {
+            block_q8_K q;
+            const size_t off = (size_t) j*k + b;
+            pack(x + off, &q, QK_K);
+            for (int i = 0; i < QK_K; ++i) {
+                out[off + i] = q.d * q.qs[i];
+            }
+        }
+    }
+}
+
 // Work across routed experts with a single team, including in the CPU control.
 void expert_dot_grouped(int type, int k, int n, int width, int groups, int begin, int threads,
                         const void * w, const void * q, float * out) {

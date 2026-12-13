@@ -176,6 +176,8 @@ def main():
     lib.expert_dequantize.restype = None
     lib.matrix_unpack.argtypes = [C.c_int]*6 + [C.c_void_p]*2
     lib.matrix_unpack.restype = None
+    lib.expert_reconstruct_q8k.argtypes = [C.c_int, C.c_int, C.c_void_p, C.c_void_p]
+    lib.expert_reconstruct_q8k.restype = None
     k, n = 512, 2048
     banks, full, decoded = [], [], []
     for ids in expert_banks:
@@ -206,9 +208,19 @@ def main():
     if args.window and error(np, ref[0], ref[1])[1] < 0.1:
         raise RuntimeError('weight banks do not distinguish a stale mapping')
     got_cpu = np.empty(ref[0].shape, dtype=np.float32)
+    q8_input = np.empty_like(xs[0])
+    q8_ref = q8_ref16 = None
+    if fixture is not None:
+        lib.expert_reconstruct_q8k(k, args.groups * args.rows, xs[0].ctypes.data, q8_input.ctypes.data)
+        q8_ref = decoded[0] @ q8_input.astype(np.float64).transpose(0, 2, 1)
+        q8_ref16 = decoded[0] @ q8_input.astype(np.float16).astype(np.float64).transpose(0, 2, 1)
     arms = ('cpu_graph',)
     if use_npu:
-        arms += ('matrix_native',) if args.window else ('matrix_numpy', 'matrix_native')
+        if fixture is not None:
+            arms += ('matrix_native', 'matrix_q8k')
+        else:
+            arms += ('matrix_native',) if args.window else ('matrix_numpy', 'matrix_native')
+    conversion_ms, q8_ref_diff = [], []
     timing, usage, errors = ({a: [] for a in arms} for _ in range(3))
     parts, hardware_errors, native_diff = ({a: [] for a in arms[1:]} for _ in range(3))
     with ExitStack() as cleanup:
@@ -230,7 +242,13 @@ def main():
                 cpu = time.process_time_ns()
                 start = time.perf_counter_ns()
                 if arm != 'cpu_graph':
-                    got, phases = matrix.run(x, bank=bank, native=arm == 'matrix_native', poison=i < 2)
+                    matrix_input = x
+                    if arm == 'matrix_q8k':
+                        lib.expert_reconstruct_q8k(k, args.groups * args.rows, x.ctypes.data, q8_input.ctypes.data)
+                        if i >= 2:
+                            conversion_ms.append((time.perf_counter_ns() - start) / 1e6)
+                        matrix_input = q8_input
+                    got, phases = matrix.run(matrix_input, bank=bank, native=arm != 'matrix_numpy', poison=i < 2)
                 else:
                     if lib.routed_cpu_run(routed[bank], x.ctypes.data, got_cpu.ctypes.data):
                         raise RuntimeError('CPU routed graph failed')
@@ -240,7 +258,7 @@ def main():
                 err = error(np, got, ref[i % 2])
                 errors[arm].append(err)
                 if arm != 'cpu_graph':
-                    hw = error(np, got, ref16[i % 2])
+                    hw = error(np, got, q8_ref16 if arm == 'matrix_q8k' else ref16[i % 2])
                     hardware_errors[arm].append(hw)
                     compared[arm] = got.copy()
                     if hw[1] > 0.0015 or hw[2] > 0.003:
@@ -250,6 +268,8 @@ def main():
                     usage[arm].append(consumed)
                     if arm != 'cpu_graph':
                         parts[arm].append(phases)
+            if q8_ref is not None:
+                q8_ref_diff.append(error(np, q8_ref, got_cpu)[1])
             for arm, got in compared.items():
                 native_diff[arm].append(error(np, got, got_cpu)[1])
         if matrix:
@@ -260,6 +280,11 @@ def main():
         print(f'{arm}: median_ms={statistics.median(vals):.3f} range_ms={min(vals):.3f}..{max(vals):.3f}'
               f' cpu_ms={statistics.median(usage[arm]):.3f} rms={err[0]:.4g} nrmse_vs_f32={err[1]:.4g}'
               f' max_error_over_peak={err[2]:.4g}', flush=True)
+    if q8_ref_diff:
+        print(f'q8k_f64_reference_nrmse_vs_cpu={max(q8_ref_diff):.4g} '
+              f'q8k_fp16_input_nrmse={error(np, q8_ref16, q8_ref)[1]:.4g}', flush=True)
+    if conversion_ms:
+        print(f'q8k_activation_conversion_ms={statistics.median(conversion_ms):.3f}', flush=True)
     if matrix:
         print(f'weights_pack_ms={matrix.pack_ms:.3f} weights_upload_ms={matrix.upload_ms:.3f}', flush=True)
     for arm in arms[1:]:
@@ -268,7 +293,7 @@ def main():
         print(f'{arm} nrmse_vs_cpu={max(native_diff[arm]):.4g}'
               f' vs_fp16_ref_nrmse={max(x[1] for x in hardware_errors[arm]):.4g}'
               f' vs_fp16_ref_max_over_peak={max(x[2] for x in hardware_errors[arm]):.4g}'
-              f' fp16_input_nrmse={max(error(np, a, b)[1] for a, b in zip(ref16, ref)):.4g}', flush=True)
+              f' fp16_input_nrmse={error(np, q8_ref16, q8_ref)[1] if arm == "matrix_q8k" else max(error(np, a, b)[1] for a, b in zip(ref16, ref)):.4g}', flush=True)
 
 
 if __name__ == '__main__':
