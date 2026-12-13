@@ -8,6 +8,12 @@ umask 077
 load=0
 if [[ ${1:-} == --load ]]; then load=1; shift; fi
 matrix=0
+worker_smoke=0
+if [[ ${1:-} == --worker-smoke ]]; then
+    [[ $load == 1 && $# == 1 ]] || exit 2
+    worker_smoke=1; shift
+    set -- --matrix 24 0 4 q4m
+fi
 if [[ ${1:-} == --matrix ]]; then matrix=1; shift; fi
 window=0
 if [[ ${1:-} == --window ]]; then
@@ -37,7 +43,7 @@ here=benchmarks/cix-p1/qwen4-zhouyi
 {
     printf 'load=%q\nmatrix=%q\nwindow=%q\nwidth=%q\nexpert=%q\ngroups=%q\ntensor=%q\n' "$load" "$matrix" "$window" "$width" "$expert" "$groups" "$tensor"
     printf 'residency=%q\ncompiler_package=%q\n' "$residency" "${CIX_REMOTE_COMPILER_PACKAGE:-}"
-    printf 'fixture=%q\n' "${CIX_REMOTE_FIXTURE:-}"
+    printf 'fixture=%q\nworker_smoke=%q\n' "${CIX_REMOTE_FIXTURE:-}" "$worker_smoke"
     printf 'source <(printf %%s %q |base64 -d)\n' "$(base64 -w0 tools/local/project-tmp.sh)"
     cat <<'PREP'
 set -euo pipefail
@@ -49,7 +55,7 @@ mkdir -p "$root/runs/zhouyi-bringup"
 run=$(mktemp -d "$root/runs/zhouyi-bringup/expert.XXXXXXXX")
 trap 'rm -rf -- "$run"' EXIT
 PREP
-    for f in tools/local/project-tmp.sh tools/local/env.sh "$here"/{expert.c,expert.cl,screen.py,matrix.py,residency.py} ggml/src/ggml-common.h ggml/include/{ggml.h,ggml-cpu.h,ggml-backend.h,ggml-alloc.h,gguf.h}; do
+    for f in tools/local/project-tmp.sh tools/local/env.sh "$here"/{expert.c,expert.cl,screen.py,matrix.py,residency.py,worker.py,worker-smoke.py} ggml/src/ggml-common.h ggml/include/{ggml.h,ggml-cpu.h,ggml-backend.h,ggml-alloc.h,gguf.h}; do
         # The remote shell expands $run.
         # shellcheck disable=SC2016
         printf 'printf %%s %q |base64 -d >"$run/%s"\n' "$(base64 -w0 "$f")" "${f##*/}"
@@ -135,7 +141,11 @@ if [[ $load == 1 ]]; then
         cmd=(/usr/bin/python3 -B "$run/residency.py")
     else
         timeout 10s nice -n 19 taskset -c 2 /usr/bin/python3 -B -c 'from tinygrad.runtime.support.compiler_zhouyi import toolchain_lib; toolchain_lib()'
-        cmd+=(--npu --require-npu)
+        if [[ $worker_smoke == 1 ]]; then
+            cmd=(/usr/bin/python3 -B "$run/worker-smoke.py" "$model" "$run/expert.so")
+        else
+            cmd+=(--npu --require-npu)
+        fi
     fi
 else
     # Verify the explicit hardware request fails before opening model or CPU libraries.

@@ -13,6 +13,7 @@
 #include "server-schema.h"
 #include "server-slot-sched.h"
 #include "server-stream.h"
+#include "server-zhouyi.h"
 
 #include "build-info.h"
 #include "common.h"
@@ -4839,6 +4840,10 @@ private:
         const bool profile = getenv("GGML_SPECULATIVE_PROFILE") != nullptr;
         const int64_t model_start_us = profile ? ggml_time_us() : 0;
         queue_tasks.yield_to_queue([&]() {
+            const bool prompt_only = !batch.has_embd() && batch.view.size() >= 96 &&
+                std::all_of(batch.tokens.begin() + off, batch.tokens.begin() + off + batch.view.size(),
+                            [](const server_batch::token & t) { return t.is_prompt; });
+            server_zhouyi_scope zhouyi(prompt_only);
             ret = llama_process(ctx_tgt, LLAMA_PROCESS_TYPE_DECODE, batch.view.get());
             if (ret == 0 && has_output) {
                 llama_synchronize(ctx_tgt);
