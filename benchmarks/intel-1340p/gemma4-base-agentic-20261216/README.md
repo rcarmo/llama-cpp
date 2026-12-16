@@ -100,7 +100,7 @@ See [the handoff contract and fixture commands](../../../docs/local/intel-i5-134
 
 ## Production split at 128K
 
-`llama-gemma4-26b-a4b-mxfp4-moe-128k-split.service` serves `192.168.1.70:11434` from `~/.local/lib/llama-gemma4-26b-a4b/split-a5878366d5f0/bin`. It uses six Vulkan layers for cold prefill, resident GPU weights, CPU repack for decode, batch 512, microbatch 128, F16 K/V, Flash Attention off, and no MTP. Decode uses eight workers on `0xff`; batch uses sixteen on `0xffff`. The service has a 28 GiB cap, swap disabled and an eight-core CPU quota. The current conversation's exact appended prefix is retained on CPU. This service does not provide the previous server's 512 MiB multi-prompt cache or raw `/completion` interface. The configured output cap is 4,096 tokens. Near-capacity prompts have not been tested.
+`llama-gemma4-26b-a4b-mxfp4-moe-128k-split.service` serves `192.168.1.70:11434` from `~/.local/lib/llama-gemma4-26b-a4b/split-67977225d/bin`. The first split release is retained at `split-a5878366d5f0/bin`. It uses six Vulkan layers for cold prefill, resident GPU weights, CPU repack for decode, batch 512, microbatch 128, F16 K/V, Flash Attention off, and no MTP. Decode uses eight workers on `0xff`; batch uses sixteen on `0xffff`. The service has a 28 GiB cap, swap disabled and an eight-core CPU quota. The current conversation's exact appended prefix is retained on CPU. This service does not provide the previous server's 512 MiB multi-prompt cache or raw `/completion` interface. The configured output cap is 4,096 tokens. Near-capacity prompts have not been tested.
 
 The matched cold HTTP workload used 587 prompt tokens and 64 generated tokens, with seed 42, greedy sampling, no reused prefix, and EOS disabled. Measurements ran in sequential CPU and split groups on the same host; they were not counterbalanced. Overall throughput divides total successfully processed prompt and output tokens by total HTTP wall time across all three attempts. There were no retries in either qualifying group.
 
@@ -114,9 +114,31 @@ Aggregate throughput rose 88.4%. In the live smoke, CPU decode ran at 9.91 tok/s
 
 The live check verified the UI, one 131,072-token slot, a structured tool call, a correct `SPRUCE` result with 72 tokens reused in 4.45 s, and SSE cancellation followed by a successful independent request. The live smoke peaked at 25.93 GiB with zero limit events, swap and OOM. Loopback preflight peaked at 26.78 GiB. The warm tool result is a functional check, not a paired speed comparison.
 
+## Direct UMA uploads
+
+The operator profile attributed 5.23 of 8.51 measured Vulkan seconds to routed MXFP4 gate/up and Q5_1 down matmuls. It traced 250 routed calls on Vulkan from CPU-assigned layers. These are diagnostic timings: GPU timestamps include dispatches within an operator, and CPU and GPU spans cannot be added to recover request wall time. The gate/up projection, router and multi-add already use fused paths.
+
+Commit `67977225d` bypasses transfer staging for idle, host-visible coherent Vulkan allocations on unified-memory devices. The fallback stays in place for queued work, discrete GPUs and non-coherent allocations. The installed release replaces only `libggml-vulkan.so.1.2.0`. The 128K settings, CPU repack, model, tools and K/V ownership are unchanged.
+
+Three clean fresh-process pairs used the same 587/64 fixture above, alternated A/B, B/A, A/B, and ran without profiling. All six requests completed with zero copies, memory-limit events, swap and OOM. Each throughput change is `old wall / new wall - 1` for the same work.
+
+| Pair | Original split | Direct UMA | Throughput change |
+|---|---:|---:|---:|
+| 1 | 34.496 s | 29.286 s | +17.79% |
+| 2 | 34.611 s | 30.750 s | +12.55% |
+| 3 | 35.896 s | 32.269 s | +11.24% |
+
+Aggregate throughput in this confirmation rose from 18.60 to 21.16 overall tok/s, with a median paired gain of 12.55%. A separate earlier timing series aborted when its original-split control hit the 28 GiB cap; it is not included in the clean pairs. The clean series does not establish a memory saving: the cold runs peaked at 26.47 GiB on the original split and 26.71 GiB on the direct path. Both libraries passed 20 exact repetitions of contiguous and strided writes, GPU consumption, and a pending overwrite ordered after the graph. The one tool-result check per arm reused 72 tokens (4.79 s and 4.73 s); this is a correctness check, not a warm speedup claim.
+
+The deployed runtime passed the tool round trip, 72-token reuse, SSE cancellation/recovery and UI smoke. The fixed cold live request took 26.579 s (24.49 overall tok/s), with 4,288,675,840 logical K/V bytes shared, zero copied, and 26.82 GiB peak with zero limit events, swap and OOM. The earlier CPU comparison and this live sample used different runs; do not multiply their gains. Populated near-128K prompts remain unqualified.
+
+The next fusion target is the Q5_1 down projection's separate per-expert F32 scale dispatch. Measure that dispatch separately, then test moving the multiplication to the batched matmul's output stores if it is material. Keep the existing accumulation precision, scale order and skipped-expert behaviour, and measure even small repeatable changes against the direct-UMA baseline before stacking them.
+
 ## Rollback
 
-Keep these installed assets for rollback:
+The first split runtime remains installed. It was restored after the isolation windows and verified on port 11434. To undo just the UMA change, stop the split unit and relaunch with the same arguments and limits using `split-a5878366d5f0/bin` for both the executable and `LD_LIBRARY_PATH`.
+
+Keep these additional installed assets for rollback:
 
 - Gemma 4K profile: rerun the same runtime and model with `-c 4096`, `-ub 512`, CPU8, `--cache-prompt` and `--cache-ram 512`.
 - Qwen4 128K: `/var/home/agent/.local/lib/llama-qwen4-sigma/9bfbd1d87/bin/llama-server`, with the retained 128K Qwen source/runtime configuration.
