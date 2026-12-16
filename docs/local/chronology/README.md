@@ -4,6 +4,8 @@ The dated campaigns below are the quickest way to see what superseded what. Unda
 
 ## 2026-12
 
+* 2026-12-16 -- [Gemma4-26B-A4B 128K agentic CPU deployment on Sigma](../../../benchmarks/intel-1340p/gemma4-base-agentic-20261216/README.md): verified `-it` MXFP4_MOE download, CPU8/ubatch512 tuning, MTP and Flash Attention rejection, and a 74.61% warmed tool-result cache gain.
+
 * 2026-12-13 -- [Stacked Qwen4 CPU decode on Sigma](../../../benchmarks/intel-1340p/qwen4-stacked-decode-20261213/README.md): IQ3_S gather plus Q6_K/Q8_0/Q5_K pairing. Q5 added a 1.51% median warmed 3K decode gain across 3/3 positive pairs; exact output, corrected repeated controls and live rollback checks passed.
 
 * 2026-12-13 -- [Qwen4 Q4_K down projections on Zhouyi](../../../benchmarks/cix-p1/qwen4-zhouyi/README.md#held-out-expert-groups): 23-34% lower operator latency with resident weights on held-out experts. [Prompt routing and memory limits](../cix-p1/qwen4-zhouyi-serving.md) show why serving stayed on CPU.

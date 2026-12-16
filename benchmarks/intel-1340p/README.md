@@ -2,7 +2,7 @@
 
 This directory is the raw evidence spine for the `sigma` work. It covers the July Qwen CPU/Vulkan campaign, the August Maple and Ornith/Gemma studies, the September Gemma optimisation series and the later Intel Xe handoff work.
 
-**Sigma status, 13 December 2026:** Qwen4-35B-A3B GSQ-RCO is the active Vulkan-prefill/CPU-MTP service. The accepted stack uses IQ3_S, Q6_K, Q8_0 and Q5_K CPU pairing and is recorded in [the stacked-decode deployment](qwen4-stacked-decode-20261213/README.md). See [current operating status](../../docs/local/intel-i5-1340p/sigma-model-serving.md).
+**Sigma status, 16 December 2026:** Gemma4-26B-A4B `-it` MXFP4_MOE is the active 128K CPU service. The accepted agentic cache profile is recorded in [the Gemma4 deployment](gemma4-base-agentic-20261216/README.md). Qwen4 remains installed and stopped for rollback. See [current operating status](../../docs/local/intel-i5-1340p/sigma-model-serving.md).
 
 ## Upstream integration
 
@@ -10,7 +10,9 @@ This directory is the raw evidence spine for the `sigma` work. It covers the Jul
 
 ## Start here
 
-* [Qwen4 GSQ-RCO stacked CPU decode deployment, 13 December 2026](qwen4-stacked-decode-20261213/README.md) -- IQ3_S gather, Q6_K/Q8_0/Q5_K pairing, corrected repeated short controls, exactness and live rollback state.
+* [Gemma4-26B-A4B 128K agentic deployment, 16 December 2026](gemma4-base-agentic-20261216/README.md) -- verified `-it` download, CPU8/ubatch512 tuning, cache-reuse measurements, rejected MTP/Flash Attention paths and rollback state.
+
+* [Qwen4 GSQ-RCO stacked CPU decode deployment, 13 December 2026](qwen4-stacked-decode-20261213/README.md) -- retained Qwen4 rollback; IQ3_S gather, Q6_K/Q8_0/Q5_K pairing and exact evidence.
 
 * [Qwen4 GSQ-RCO CPU and agentic measurements](qwen4-gsq-20261211/README.md).
 

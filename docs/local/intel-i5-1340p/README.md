@@ -2,7 +2,7 @@
 
 This subtree collects the local work on `sigma`: Intel Core i5-1340P, 31 GiB RAM, and a lot of CPU-first experiments that spilled across Qwen, Ornith, Gemma, Maple and later Intel Xe handoff work. The old flat `docs/` list made it too easy to lose chronology, so the benchmark-heavy material is now linked from one page.
 
-**Sigma status, 13 December 2026:** Qwen4-35B-A3B GSQ-RCO is the active Vulkan-prefill/CPU-MTP service. The accepted IQ3_S/Q6_K/Q8_0/Q5_K stack is recorded in [the stacked-decode deployment](../../../benchmarks/intel-1340p/qwen4-stacked-decode-20261213/README.md). See [current operating status](sigma-model-serving.md).
+**Sigma status, 16 December 2026:** Gemma4-26B-A4B `-it` MXFP4_MOE is the active CPU service at 128K context. The accepted agentic/cache profile is recorded in [the Gemma4 base deployment](../../../benchmarks/intel-1340p/gemma4-base-agentic-20261216/README.md). Qwen4 remains stopped as rollback. See [current operating status](sigma-model-serving.md).
 
 ## Retained roles and runbooks
 
@@ -13,7 +13,9 @@ This subtree collects the local work on `sigma`: Intel Core i5-1340P, 31 GiB RAM
 
 ## Campaigns and design notes
 
-* [Qwen4 GSQ-RCO stacked decode deployment](../../../benchmarks/intel-1340p/qwen4-stacked-decode-20261213/README.md) -- IQ3_S gather, Q6_K/Q8_0/Q5_K pairing, exact output checks, corrected repeated controls and live rollback state.
+* [Gemma4-26B-A4B agentic 128K deployment](../../../benchmarks/intel-1340p/gemma4-base-agentic-20261216/README.md) -- verified `-it` MXFP4_MOE download, CPU8/ubatch512 tuning, MTP/Flash Attention rejection and warmed tool-result cache evidence.
+
+* [Qwen4 GSQ-RCO stacked decode deployment](../../../benchmarks/intel-1340p/qwen4-stacked-decode-20261213/README.md) -- retained Qwen4 rollback; IQ3_S gather, Q6_K/Q8_0/Q5_K pairing, exact output checks and live evidence.
 
 * [Qwen4 GSQ-RCO CPU tests](qwen4-gsq-20261211.md) -- trained model checks, agentic replay and the opt-in packed AVX-VNNI prototype.
 

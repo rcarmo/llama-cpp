@@ -1,14 +1,17 @@
 # Sigma model-serving status
 
-Qwen4-35B-A3B GSQ-RCO is the active Sigma service as of 13 December 2026. Its [stacked CPU decode deployment](../../../benchmarks/intel-1340p/qwen4-stacked-decode-20261213/README.md) runs IQ3_S gather and Q6_K, Q8_0 and Q5_K pairing. The current default branch merge is `36e882f16`; the installed implementation commit is `343c4216e`.
+Gemma4-26B-A4B `-it` MXFP4_MOE is the active Sigma service as of 16 December 2026. Its [agentic 128K deployment](../../../benchmarks/intel-1340p/gemma4-base-agentic-20261216/README.md) uses CPU8/SMT, `ubatch=512`, F16 K/V, Flash Attention off and no MTP.
 
-- Endpoint: `http://192.168.1.70:11434/`. The transient user unit is `llama-qwen4-sigma-q5pair-cache512-128k-343c.service`; restart policy is not enabled.
-- The installed runtime is `/var/home/agent/.local/lib/llama-qwen4-sigma/343c4216e`.
-- The server uses one 131,072-token slot, 512 MiB prompt cache, CPU target and draft model, MTP1, Vulkan long-prefill handoff and the embedded Web UI. GPU rendering is zero during decode.
-- Decode and draft threads are 4. Batch and draft-batch threads are 8. The CPU masks are `0x55` and `0xff`; strict binding is enabled.
-- Limits are `CPUQuota=800%`, `MemoryMax=30064771072` (28 GiB) and `MemorySwapMax=0`. The higher ceiling avoids sustained memory-limit reclaim at 128K; the 23.25 GiB ceiling hit its limit repeatedly.
-- Runtime flags are `GGML_CPU_IQ3_S_GATHER=1`, `GGML_CPU_Q6_PAIR=1`, `GGML_CPU_Q8_PAIR2=1` and `GGML_CPU_Q5_PAIR=1`. The four x86 Vulkan compatibility flags are unset.
-- A live 3,067-token Vulkan-prefill request handed off 156,376,048 bytes and generated 32 tokens at CPU decode with MTP 14/16. Decode used zero GPU render time. The cgroup recorded zero swap, OOM events and memory-limit events after cutover.
-- The prior 4K `9bfbd1d87` IQ3+Q6+Q8+Q5 runtime remains installed for rollback at `/var/home/agent/.local/lib/llama-qwen4-sigma/9bfbd1d87`.
+- Endpoint: `http://192.168.1.70:11434/`. The transient user unit is `llama-gemma4-26b-a4b-mxfp4-moe-128k-agentic.service`; restart policy is not enabled.
+- The installed runtime is `/var/home/agent/.local/lib/llama-gemma4-26b-a4b/343c4216e`.
+- The target model is `/var/home/agent/workspace/projects/models/gemma-4-26b-base-mxfp4-moe/gemma-4-26B-A4B-it-MXFP4_MOE.gguf`.
+- The server uses one 131,072-token slot, 512 MiB prompt cache, CPU-only inference and the embedded Web UI.
+- Decode and batch threads are 8 and 16. The CPU masks are `0xff` and `0xffff`; strict binding is enabled. Batch and microbatch are 512.
+- Limits are `CPUQuota=800%`, `MemoryMax=24964497408` and `MemorySwapMax=0`.
+- MTP is disabled. The downloaded MTP Q8_0 model reduced decode by 42.17% in the isolated screen and changed the token stream.
+- Live tool-call continuation reused 60 tokens for the warmed tool turn and 161 tokens for the tool-result turn. The tool-result wall fell from 20.11 s cold to 5.11 s warm, with valid `SPRUCE` output.
+- A streaming cancellation released the task in 1.01 s; the next request completed in 1.71 s.
+- The live process has zero swap, OOM, OOM-kill and memory-limit events.
+- Qwen4-35B-A3B GSQ-RCO is stopped. Its 128K runtime remains installed for rollback at `/var/home/agent/.local/lib/llama-qwen4-sigma/9bfbd1d87`.
 
-The earlier [Inkling production record](../../../benchmarks/intel-1340p/inkling2-cache-serving-20261121/production-20261122/README.md), [Bonsai 2.5 trial](../../../benchmarks/intel-1340p/bonsai25-ptq1-20261125/README.md), [October status](model-serving-status-20261023.md) and [Gemma/Huihui/Bonsai 2 runbook](gemma-local-provider-runbook.md) are historical. They are not active service descriptions. Use the linked Qwen4 report for the current rollback and post-change checks.
+The earlier [Inkling production record](../../../benchmarks/intel-1340p/inkling2-cache-serving-20261121/production-20261122/README.md), [Bonsai 2.5 trial](../../../benchmarks/intel-1340p/bonsai25-ptq1-20261125/README.md), [Qwen4 stacked decode deployment](../../../benchmarks/intel-1340p/qwen4-stacked-decode-20261213/README.md), [October status](model-serving-status-20261023.md) and [Gemma/Huihui/Bonsai 2 runbook](gemma-local-provider-runbook.md) are historical or rollback references. They are not active service descriptions.
