@@ -15585,6 +15585,18 @@ static ggml_backend_buffer_type_t ggml_backend_vk_get_default_buffer_type(ggml_b
     return &ctx->device->buffer_type;
 }
 
+static bool ggml_vk_idle_for_host_write(const ggml_backend_vk_context * ctx) {
+    const bool transfer_idle = !ctx->device->async_use_transfer_queue ||
+                               ctx->transfer_semaphore_last_submitted == ctx->transfer_semaphore.value;
+    return ctx->compute_ctx.expired() && ctx->transfer_ctx.expired() &&
+           !ctx->submit_pending && !ctx->almost_ready_fence_pending && transfer_idle;
+}
+
+static bool ggml_vk_is_host_coherent(const vk_buffer & buf) {
+    constexpr auto coherent = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
+    return (buf->memory_property_flags & coherent) == coherent;
+}
+
 static void ggml_backend_vk_set_tensor_2d_async(ggml_backend_t backend, ggml_tensor * tensor, const void * data, size_t offset,
                                                 size_t size, size_t n_copies, size_t stride_tensor, size_t stride_data) {
     VK_LOG_DEBUG("ggml_backend_vk_set_tensor_2d_async(" << size << ", " << n_copies << ")");
@@ -15597,18 +15609,16 @@ static void ggml_backend_vk_set_tensor_2d_async(ggml_backend_t backend, ggml_ten
 
     ggml_backend_vk_buffer_context * buf_ctx = (ggml_backend_vk_buffer_context *)tensor->buffer->context;
 
-    vk_context cpy_ctx;
+    vk_buffer buf = buf_ctx->dev_buffer;
+    const auto dst_offset = vk_tensor_offset(tensor) + tensor->view_offs + offset;
 
-    if (ctx->device->async_use_transfer_queue) {
-        cpy_ctx = ggml_vk_get_transfer_ctx(ctx);
-    } else {
-        cpy_ctx = ggml_vk_get_compute_ctx(ctx);
+    // On UMA an idle, coherent destination does not need a staging submission.
+    if (ctx->device->uma && ggml_vk_idle_for_host_write(ctx) && ggml_vk_is_host_coherent(buf)) {
+        ggml_vk_buffer_write_2d(buf, dst_offset, data, stride_data, stride_tensor, size, n_copies);
+        return;
     }
 
-    vk_buffer buf = buf_ctx->dev_buffer;
-
-    auto dst_offset = vk_tensor_offset(tensor) + tensor->view_offs + offset;
-
+    vk_context cpy_ctx = ctx->device->async_use_transfer_queue ? ggml_vk_get_transfer_ctx(ctx) : ggml_vk_get_compute_ctx(ctx);
     bool ret = ggml_vk_buffer_write_2d_async(cpy_ctx, buf, dst_offset, data, stride_data, stride_tensor, size, n_copies);
 
     if (!ret) {
@@ -15747,15 +15757,7 @@ static bool ggml_backend_vk_cpy_tensor_async(ggml_backend_t backend_src, ggml_ba
         // If the backend is idle, use a CPU copy to avoid GPU synchronization overhead.
         static constexpr size_t max_cpu_copy_size = 128 * 1024;
         const bool src_backend_synchronous = backend_src->iface.synchronize == nullptr;
-        const bool transfer_idle = !ctx->device->async_use_transfer_queue ||
-                                   ctx->transfer_semaphore_last_submitted == ctx->transfer_semaphore.value;
-        const bool backend_idle = ctx->compute_ctx.expired() && ctx->transfer_ctx.expired() &&
-                                  !ctx->submit_pending && !ctx->almost_ready_fence_pending && transfer_idle;
-        const bool dst_host_coherent =
-            (dst_buf->memory_property_flags & (vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent)) ==
-            (vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
-
-        if ((backend_src == backend_dst || src_backend_synchronous) && backend_idle && dst_host_coherent && ggml_nbytes(src) <= max_cpu_copy_size) {
+        if ((backend_src == backend_dst || src_backend_synchronous) && ggml_vk_idle_for_host_write(ctx) && ggml_vk_is_host_coherent(dst_buf) && ggml_nbytes(src) <= max_cpu_copy_size) {
             ggml_vk_buffer_write(dst_buf, vk_tensor_offset(dst) + dst->view_offs, src->data, ggml_nbytes(src));
             return true;
         }
