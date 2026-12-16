@@ -189,8 +189,15 @@ llama_context::llama_context(
         throw std::runtime_error("n_seq_max must be <= " + std::to_string(LLAMA_MAX_SEQ));
     }
 
-    kv_handoff_strict = params.kv_handoff_strict || params.kv_handoff_destination;
     kv_handoff_pending = params.kv_handoff_destination;
+    const bool gemma_kv_destination = kv_handoff_pending && model.arch == LLM_ARCH_GEMMA4 && !params.kv_handoff_strict;
+    kv_handoff_strict = params.kv_handoff_strict || (kv_handoff_pending && !gemma_kv_destination);
+    if (gemma_kv_destination && (params.ctx_type != LLAMA_CONTEXT_TYPE_DEFAULT || params.ctx_other ||
+            cparams.n_seq_max != 1 || params.n_rs_seq != 0 || params.type_k != GGML_TYPE_F16 || params.type_v != GGML_TYPE_F16 ||
+            model.no_alloc() || model.shared_residency_enabled() || hparams.swa_type == LLAMA_SWA_TYPE_NONE ||
+            model.n_gpu_layers() != 0 || params.offload_kqv || params.op_offload)) {
+        throw std::runtime_error("unsupported deferred Gemma4 KV destination");
+    }
     if (kv_handoff_strict && (!model.supports_strict_state_handoff() || cparams.n_seq_max != 1 ||
         (params.ctx_type != LLAMA_CONTEXT_TYPE_DEFAULT && params.ctx_type != LLAMA_CONTEXT_TYPE_MTP) || params.ctx_other || model.no_alloc() ||
         model.shared_residency_enabled() || hparams.swa_type != LLAMA_SWA_TYPE_NONE ||
@@ -251,7 +258,9 @@ llama_context::llama_context(
     cparams.cb_eval           = params.cb_eval;
     cparams.cb_eval_user_data = params.cb_eval_user_data;
 
-    if (params.ctx_other && params.ctx_other->kv_consumed) throw std::runtime_error("cannot borrow a consumed KV context");
+    if (params.ctx_other && (params.ctx_other->kv_consumed || params.ctx_other->kv_handoff_pending)) {
+        throw std::runtime_error("cannot borrow an unavailable KV context");
+    }
     cparams.ctx_other = nullptr;
 
     // TODO: more generic
@@ -576,7 +585,9 @@ llama_context::llama_context(
 
         params_mem.init.strict = kv_handoff_strict;
         params_mem.init.deferred = kv_handoff_pending;
-        params_mem.init.alloc = [&](ggml_backend_buffer_type_t buft, size_t size) -> ggml_backend_buffer_t {
+        const bool direct_shared_kv = params.kv_cpu_shared && model.arch == LLM_ARCH_GEMMA4 &&
+                hparams.swa_type != LLAMA_SWA_TYPE_NONE && cparams.offload_kqv;
+        const llama_memory_alloc_cb alloc_shared = [&](ggml_backend_buffer_type_t buft, size_t size) -> ggml_backend_buffer_t {
             using alloc_fn = ggml_backend_buffer_t (*)(ggml_backend_t, size_t);
             for (const auto & backend : backends) {
                 if (ggml_backend_get_default_buffer_type(backend.get()) != buft) continue;
@@ -587,19 +598,10 @@ llama_context::llama_context(
             }
             return nullptr;
         };
+        if (kv_handoff_strict || direct_shared_kv) params_mem.init.alloc = alloc_shared;
         memory.reset(model.create_memory(params_mem, cparams));
-        if (memory && params.kv_cpu_shared && !kv_handoff_strict) {
-            memory->init_cpu_shared([&](ggml_backend_buffer_type_t buft, size_t size) -> ggml_backend_buffer_t {
-                using alloc_fn = ggml_backend_buffer_t (*)(ggml_backend_t, size_t);
-                for (const auto & backend : backends) {
-                    if (ggml_backend_get_default_buffer_type(backend.get()) != buft) continue;
-                    auto dev = ggml_backend_get_device(backend.get());
-                    if (!dev) continue;
-                    auto fn = (alloc_fn) ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(dev), "ggml_backend_vk_alloc_cpu_shared_buffer");
-                    if (fn) return fn(backend.get(), size);
-                }
-                return nullptr;
-            });
+        if (memory && params.kv_cpu_shared && !kv_handoff_strict && !direct_shared_kv) {
+            memory->init_cpu_shared(alloc_shared);
         }
     }
 
@@ -4317,6 +4319,7 @@ size_t llama_context::state_write_data(llama_io_write_i & io) {
 }
 
 size_t llama_context::state_read_data(llama_io_read_i & io) {
+    if (kv_handoff_pending) throw std::runtime_error("pending KV handoff destination cannot restore state");
     LLAMA_LOG_DEBUG("%s: reading state\n", __func__);
 
     // read model info
@@ -4351,6 +4354,7 @@ size_t llama_context::state_seq_write_data(llama_io_write_i & io, llama_seq_id s
 }
 
 size_t llama_context::state_seq_read_data(llama_io_read_i & io, llama_seq_id seq_id, llama_state_seq_flags flags) {
+    if (kv_handoff_pending) throw std::runtime_error("pending KV handoff destination cannot restore sequence state");
     if (memory) {
         memory->state_read(io, seq_id, flags);
     }
@@ -4402,6 +4406,9 @@ llama_memory_breakdown llama_context::memory_breakdown() const {
         for (const auto & [buft, size] : moe_cache->memory_breakdown()) {
             ret[buft].context += size;
         }
+    }
+    if (!sched) {
+        return ret;
     }
     if (model.no_alloc()) {
         for (size_t i = 0; i < backends.size(); ++i) {

@@ -140,13 +140,17 @@ struct config {
     int32_t draft_max = 3;
     int32_t draft_min = 1;
     int32_t max_output = 2048;
+    int32_t gpu_layers = 999;
+    std::string cpu_mask;
+    std::string cpu_mask_batch;
+    bool repack = true;
     bool threadpools = false;
     bool model_sampling = true;
     bool release_gpu_after_handoff = false;
 };
 
 static void usage(const char * name) {
-    std::fprintf(stderr, "usage: %s --model MODEL.gguf [--draft ASSISTANT.gguf] [--host HOST] [--port PORT] [--alias NAME] [--ctx-size N] [--batch-size N] [--ubatch-size N] [--threads N] [--threads-batch N] [--draft-max N] [--draft-min N] [--threadpools 0|1] [--model-sampling 0|1] [--max-output N] [--reasoning-effort none|low|medium|xhigh] [--release-gpu-after-handoff 0|1]\n", name);
+    std::fprintf(stderr, "usage: %s --model MODEL.gguf [--draft ASSISTANT.gguf] [--host HOST] [--port PORT] [--alias NAME] [--ctx-size N] [--batch-size N] [--ubatch-size N] [--threads N] [--threads-batch N] [--draft-max N] [--draft-min N] [--gpu-layers N] [--cpu-mask HEX] [--cpu-mask-batch HEX] [--repack 0|1] [--threadpools 0|1] [--model-sampling 0|1] [--max-output N] [--reasoning-effort none|low|medium|xhigh] [--release-gpu-after-handoff 0|1]\n", name);
 }
 
 static config parse_args(int argc, char ** argv) {
@@ -172,6 +176,14 @@ static config parse_args(int argc, char ** argv) {
         else if (key == "--ubatch-size") result.ubatch = std::stoi(value);
         else if (key == "--threads") result.threads = std::stoi(value);
         else if (key == "--threads-batch") result.threads_batch = std::stoi(value);
+        else if (key == "--gpu-layers") result.gpu_layers = std::stoi(value);
+        else if (key == "--cpu-mask") result.cpu_mask = value;
+        else if (key == "--cpu-mask-batch") result.cpu_mask_batch = value;
+        else if (key == "--repack") {
+            const int parsed = std::stoi(value);
+            if (parsed != 0 && parsed != 1) throw std::invalid_argument("--repack must be 0 or 1");
+            result.repack = parsed == 1;
+        }
         else if (key == "--draft-max") result.draft_max = std::stoi(value);
         else if (key == "--draft-min") result.draft_min = std::stoi(value);
         else if (key == "--threadpools") {
@@ -199,8 +211,15 @@ static config parse_args(int argc, char ** argv) {
     if (!result.draft_path.empty() && (result.reasoning_effort != "none" || result.release_gpu_after_handoff)) {
         throw std::invalid_argument("reasoning effort and GPU release require target-only mode");
     }
-    if (result.port < 1 || result.port > 65535 || result.context < 1024 || result.batch < 32 || result.ubatch < 32 || result.ubatch > result.batch || result.threads < 1 || result.threads_batch < 1 || result.draft_max < 1 || result.draft_max > 16 || result.draft_min < 0 || result.draft_min > result.draft_max || result.max_output < 1) {
+    if (result.port < 1 || result.port > 65535 || result.context < 1024 || result.batch < 32 || result.ubatch < 32 || result.ubatch > result.batch || result.threads < 1 || result.threads_batch < 1 || result.gpu_layers < 0 || result.gpu_layers > 999 || result.draft_max < 1 || result.draft_max > 16 || result.draft_min < 0 || result.draft_min > result.draft_max || result.max_output < 1) {
         throw std::invalid_argument("invalid numeric option");
+    }
+    for (const auto & mask : {result.cpu_mask, result.cpu_mask_batch}) {
+        bool cpus[GGML_MAX_N_THREADS] = {};
+        if (!mask.empty() && (!result.threadpools || !parse_cpu_mask(mask, cpus) ||
+                std::none_of(std::begin(cpus), std::end(cpus), [](bool cpu) { return cpu; }))) {
+            throw std::invalid_argument("CPU masks require --threadpools 1 and a non-empty CPU set");
+        }
     }
     return result;
 }
@@ -251,11 +270,12 @@ public:
         std::unique_lock<std::timed_mutex> lock(mutex, std::defer_lock);
         const bool processing = !lock.try_lock_for(std::chrono::milliseconds(100));
         const auto current = route_state.snapshot();
+        const char * mode = !target_only() ? "gemma4-mtp" : gemma4_target ? "gemma4-target" : "qwen35-target";
         if (processing) {
-            return gemma_hybrid::make_health_status(cfg.alias, cfg.context, true, target_only(), gpu_target != nullptr, current);
+            return gemma_hybrid::make_health_status(cfg.alias, cfg.context, true, mode, gpu_model_resident.load(), current);
         }
         const gemma_hybrid::inference_lifetime_snapshot lifetime = {round, handoffs, total_shared_bytes, total_copied_bytes};
-        return gemma_hybrid::make_health_status(cfg.alias, cfg.context, false, target_only(), gpu_target != nullptr, current, &lifetime);
+        return gemma_hybrid::make_health_status(cfg.alias, cfg.context, false, mode, gpu_model_resident.load(), current, &lifetime);
     }
 
     void reset(const std::string & conversation) {
@@ -305,8 +325,10 @@ private:
     std::atomic<uint64_t> cancel_epoch{0};
     gemma_hybrid::conversation_owner_state owner_state;
     model_ptr cpu_target{nullptr, llama_model_free};
+    bool gemma4_target = false;
     model_ptr draft_model{nullptr, llama_model_free};
     model_ptr gpu_target{nullptr, llama_model_free};
+    std::atomic<bool> gpu_model_resident{false};
     std::unique_ptr<common_threadpools> target_threadpools;
     std::unique_ptr<common_threadpools> draft_threadpools;
     context_ptr target_ctx{nullptr, llama_free};
@@ -329,9 +351,15 @@ private:
         return cfg.draft_path.empty();
     }
 
-    static model_ptr load_model(const std::string & path, bool gpu, bool mmap = false) {
+    model_ptr load_model(const std::string & path, bool gpu, bool mmap = false) const {
         llama_model_params params = llama_model_default_params();
-        params.n_gpu_layers = gpu ? 999 : 0;
+        params.n_gpu_layers = gpu ? cfg.gpu_layers : 0;
+        params.use_extra_bufts = cfg.repack;
+        // Match llama-server --no-host for the CPU target: allow repacked weights,
+        // and avoid allocating its compute buffers as pinned Vulkan host memory.
+        params.no_host = !gpu && target_only();
+        ggml_backend_dev_t cpu_only[] = {nullptr};
+        if (params.no_host) params.devices = cpu_only;
         if (mmap) {
             params.load_mode = LLAMA_LOAD_MODE_MMAP;
         }
@@ -352,14 +380,14 @@ private:
         params.n_threads_batch = cfg.threads_batch;
         params.type_k = GGML_TYPE_F16;
         params.type_v = GGML_TYPE_F16;
-        params.flash_attn_type = target_only() ? LLAMA_FLASH_ATTN_TYPE_ENABLED : LLAMA_FLASH_ATTN_TYPE_DISABLED;
+        params.flash_attn_type = target_only() && !gemma4_target ? LLAMA_FLASH_ATTN_TYPE_ENABLED : LLAMA_FLASH_ATTN_TYPE_DISABLED;
         params.swa_full = false;
         params.offload_kqv = gpu;
         params.op_offload = gpu;
-        params.kv_cpu_shared = gpu && !target_only();
-        params.kv_handoff_strict = target_only() && (gpu || destination);
+        params.kv_cpu_shared = gpu && (!target_only() || gemma4_target);
+        params.kv_handoff_strict = target_only() && !gemma4_target && (gpu || destination);
         params.kv_handoff_destination = target_only() && destination;
-        params.n_rs_seq = target_only() ? 3 : 0;
+        params.n_rs_seq = target_only() && !gemma4_target ? 3 : 0;
         params.n_outputs_max = cfg.batch;
         params.n_outputs_max_per_seq = cfg.batch;
         return params;
@@ -369,6 +397,14 @@ private:
         common_params params;
         params.cpuparams.n_threads = cfg.threads;
         params.cpuparams_batch.n_threads = cfg.threads_batch;
+        const auto apply_mask = [](const std::string & mask, common_cpu_params & cpu) {
+            if (!mask.empty()) {
+                cpu.mask_valid = parse_cpu_mask(mask, cpu.cpumask);
+                cpu.strict_cpu = true;
+            }
+        };
+        apply_mask(cfg.cpu_mask, params.cpuparams);
+        apply_mask(cfg.cpu_mask_batch, params.cpuparams_batch);
         return params;
     }
 
@@ -403,21 +439,22 @@ private:
         if (!target_only()) {
             draft_model = load_model(cfg.draft_path, false);
         }
-        if (!cfg.release_gpu_after_handoff) {
-            gpu_target = load_model(cfg.model_path, true, target_only());
-        }
         char target_arch[64] = {};
         llama_model_meta_val_str(cpu_target.get(), "general.architecture", target_arch, sizeof(target_arch));
+        gemma4_target = std::string(target_arch) == "gemma4";
         if (target_only()) {
-            if (std::string(target_arch) != "qwen35" || llama_model_n_layer_nextn(cpu_target.get()) != 0) {
-                throw std::runtime_error("target-only service requires Qwen35 without embedded MTP");
+            if ((std::string(target_arch) != "qwen35" && !gemma4_target) || llama_model_n_layer_nextn(cpu_target.get()) != 0) {
+                throw std::runtime_error("target-only service requires Qwen35 or Gemma4 without embedded MTP");
             }
         } else {
             char draft_arch[64] = {};
             llama_model_meta_val_str(draft_model.get(), "general.architecture", draft_arch, sizeof(draft_arch));
-            if (std::string(target_arch) != "gemma4" || std::string(draft_arch) != "gemma4-assistant") {
+            if (!gemma4_target || std::string(draft_arch) != "gemma4-assistant") {
                 throw std::runtime_error("draft service requires Gemma4 target and assistant models");
             }
+        }
+        if (!cfg.release_gpu_after_handoff) {
+            load_gpu_target();
         }
         templates = common_chat_templates_init(cpu_target.get(), "", "");
         if (cfg.model_sampling) {
@@ -427,12 +464,22 @@ private:
         logit_bias_eog = gemma_hybrid::eog_biases(llama_model_get_vocab(cpu_target.get()));
     }
 
+    void load_gpu_target() {
+        gpu_target = load_model(cfg.model_path, true, target_only());
+        gpu_model_resident.store(true);
+    }
+
+    void release_gpu_target() {
+        gpu_target.reset();
+        gpu_model_resident.store(false);
+    }
+
     void reset_runtime() {
         speculative.reset();
         reset_context(draft_ctx, draft_threadpools);
         reset_context(target_ctx, target_threadpools);
         if (cfg.release_gpu_after_handoff) {
-            gpu_target.reset();
+            release_gpu_target();
         }
         history.clear();
         committed = json::array();
@@ -505,8 +552,8 @@ private:
         }
         inputs.parallel_tool_calls = request.value("parallel_tool_calls", false);
         inputs.tool_choice = common_chat_tool_choice_parse_oaicompat(request.value("tool_choice", std::string("auto")), inputs.tools);
-        // Preserve the existing non-thinking target-only default.
-        inputs.reasoning_format = target_only() && !inputs.enable_thinking ?
+        // Gemma may emit channel delimiters even with thinking disabled; parse them separately.
+        inputs.reasoning_format = !gemma4_target && target_only() && !inputs.enable_thinking ?
             COMMON_REASONING_FORMAT_NONE : COMMON_REASONING_FORMAT_DEEPSEEK;
         return common_chat_templates_apply(templates.get(), inputs);
     }
@@ -551,7 +598,7 @@ private:
             const std::string & completion_id) {
         const auto started = clock_type::now();
         const bool cold = !target_ctx;
-        const bool cpu_tool_route = target_only() && !request.at("tools").empty();
+        const bool cpu_tool_route = target_only() && !gemma4_target && !request.at("tools").empty();
         const auto route = gemma_hybrid::select_inference_route(target_only(), cpu_tool_route, cold);
         route_state.begin(route, cold);
         const common_chat_params chat = render_chat(request);
@@ -579,7 +626,7 @@ private:
 
         if (cold) {
             if (!cpu_tool_route && !gpu_target) {
-                gpu_target = load_model(cfg.model_path, true, target_only());
+                load_gpu_target();
             }
             target_ctx = make_context(cpu_tool_route ? cpu_target.get() : gpu_target.get(), context_params(!cpu_tool_route), target_threadpools);
             const auto prefill_started = clock_type::now();
@@ -597,7 +644,12 @@ private:
                 std::unique_ptr<common_threadpools> destination_threadpools;
                 context_ptr destination = make_context(cpu_target.get(), context_params(false, true), destination_threadpools);
                 const auto handoff_started = clock_type::now();
+                llama_set_abort_callback(destination.get(), abort_callback, const_cast<std::function<bool()> *>(&should_stop));
                 const bool handed_off = llama_kv_handoff_cpu(destination.get(), target_ctx.get(), false, &transfer);
+                llama_set_abort_callback(destination.get(), nullptr, nullptr);
+                if (should_stop()) {
+                    throw std::runtime_error("request cancelled");
+                }
                 if (!handed_off || transfer.shared_bytes == 0 || transfer.copied_bytes != 0) {
                     throw std::runtime_error("zero-copy handoff failed: shared_bytes=" + std::to_string(transfer.shared_bytes) + " copied_bytes=" + std::to_string(transfer.copied_bytes));
                 }
@@ -606,7 +658,7 @@ private:
                 target_ctx = std::move(destination);
                 target_threadpools = std::move(destination_threadpools);
                 if (cfg.release_gpu_after_handoff) {
-                    gpu_target.reset();
+                    release_gpu_target();
                 }
                 ++handoffs;
                 total_shared_bytes += transfer.shared_bytes;
@@ -657,6 +709,7 @@ private:
         bool eog = false;
         common_chat_parser_params parser(chat);
         parser.parser = chat.parser;
+        parser.generation_prompt = common_chat_input_tokenize(vocab, chat.generation_prompt);
         common_chat_msg partial_message;
         std::vector<std::string> tool_call_ids;
         auto emit = [&](llama_token token) {
@@ -960,6 +1013,7 @@ int main(int argc, char ** argv) {
         http_params.n_parallel = 1;
         http_params.n_threads_http = 4;
         http_params.ui = true;
+        http_params.cors_origins = "http://" + cfg.host + ":" + std::to_string(cfg.port);
         server_http_context http;
         g_http = &http;
         if (!http.init(http_params)) throw std::runtime_error("HTTP initialization failed");
@@ -997,6 +1051,10 @@ int main(int argc, char ** argv) {
         http.get("/health", health);
         http.get("/v1/health", health);
         http.get("/props", props);
+        http.get("/slots", safe_handler([&](const server_http_req &) {
+            const auto state = session.status();
+            return response_json(json::array({{{"id", 0}, {"n_ctx", cfg.context}, {"is_processing", state.at("processing")}}}));
+        }));
         http.post("/v1/streams/lookup", safe_handler([](const server_http_req &) {
             return response_json(json::array());
         }));

@@ -3,10 +3,27 @@
 #include "llama-impl.h"
 #include <cstring>
 #include <stdexcept>
+#include <unordered_map>
+
+namespace {
+using tensor_layouts = std::unordered_map<std::string, const ggml_tensor *>;
+
+bool same_layout(const ggml_tensor * a, const ggml_tensor * b) {
+    return a->type == b->type && ggml_are_same_shape(a, b);
+}
+
+bool collect_layouts(const llama_model & model, tensor_layouts & layouts) {
+    for (const auto & [name, tensor] : model.tensors_by_name) {
+        const auto [it, inserted] = layouts.emplace(name, tensor);
+        if (!inserted && !same_layout(it->second, tensor)) return false;
+    }
+    return true;
+}
+}
 
 bool llama_context::kv_handoff_cpu(llama_context & src, bool allow_copy, llama_kv_handoff_result & result) {
     result = {};
-    if (kv_handoff_strict != src.kv_handoff_strict || (kv_handoff_strict && (allow_copy || !kv_handoff_pending || src.kv_handoff_pending ||
+    if (src.kv_handoff_pending || kv_handoff_strict != src.kv_handoff_strict || (kv_handoff_strict && (allow_copy || !kv_handoff_pending ||
         hidden_state_peer_count || src.hidden_state_peer_count || hidden_state_peer_owner || src.hidden_state_peer_owner))) return false;
     if (&src==this || kv_consumed || src.kv_consumed || !memory || !src.memory ||
         kv_borrowers || src.kv_borrowers || kv_borrowed_from || src.kv_borrowed_from || cparams.ctx_other || src.cparams.ctx_other ||
@@ -17,11 +34,25 @@ bool llama_context::kv_handoff_cpu(llama_context & src, bool allow_copy, llama_k
         opt_ctx || src.opt_ctx || kv_cvec_modified || src.kv_cvec_modified ||
         (loras && !loras->empty()) || (src.loras && !src.loras->empty()) || !sampling.samplers.empty() || !src.sampling.samplers.empty()) return false;
     if (&model!=&src.model && (model.kv_handoff_identity.empty() || model.kv_handoff_identity!=src.model.kv_handoff_identity)) return false;
-    if (model.arch!=src.model.arch || model.gguf_kv!=src.model.gguf_kv || model.tensors_by_name.size()!=src.model.tensors_by_name.size()) return false;
-    // Allocation grouping differs between CPU and Vulkan loads; compare by tensor identity, not enumeration order.
-    for (const auto & a : model.tensors_by_name) {
-        const auto * b=src.model.get_tensor(a.first.c_str());
-        if (!b || a.second->type!=b->type || !ggml_are_same_shape(a.second,b)) return false;
+    if (model.arch!=src.model.arch || model.gguf_kv!=src.model.gguf_kv) return false;
+    if (!kv_handoff_strict && model.arch == LLM_ARCH_GEMMA4) {
+        // Independent loads identify the same GGUF above. Placement can materialize extra copies
+        // of a tied embedding or shared RoPE factors, so compare logical layouts, not copy counts.
+        tensor_layouts dst_layouts, src_layouts;
+        if (!collect_layouts(model, dst_layouts) || !collect_layouts(src.model, src_layouts) ||
+            dst_layouts.size() != src_layouts.size()) return false;
+        for (const auto & [name, tensor] : dst_layouts) {
+            const auto it = src_layouts.find(name);
+            if (it == src_layouts.end() || !same_layout(tensor, it->second)) return false;
+        }
+        LLAMA_LOG_DEBUG("%s: matched %zu Gemma4 tensor layouts (%zu CPU / %zu source instances)\n", __func__,
+                dst_layouts.size(), model.tensors_by_name.size(), src.model.tensors_by_name.size());
+    } else {
+        if (model.tensors_by_name.size()!=src.model.tensors_by_name.size()) return false;
+        for (const auto & a : model.tensors_by_name) {
+            const auto * b=src.model.get_tensor(a.first.c_str());
+            if (!b || !same_layout(a.second,b)) return false;
+        }
     }
     const auto & a=cparams; const auto & b=src.cparams;
     if (a.n_rs_seq!=b.n_rs_seq || a.n_ctx!=b.n_ctx || a.n_ctx_seq!=b.n_ctx_seq || a.n_ubatch!=b.n_ubatch || a.n_seq_max!=b.n_seq_max ||

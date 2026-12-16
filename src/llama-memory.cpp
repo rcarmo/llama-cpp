@@ -1,4 +1,5 @@
 #include "llama-memory.h"
+#include "llama-impl.h"
 #include "ggml-alloc.h"
 #include <stdexcept>
 
@@ -6,16 +7,21 @@ ggml_backend_buffer_t llama_memory_alloc(ggml_context * ctx, ggml_backend_buffer
     if (init.deferred) {
         return nullptr;
     }
-    if (!init.strict) {
+    // A non-strict allocator is a preference for device buffers, not a requirement.
+    if (!init.strict && (!init.alloc || ggml_backend_buft_is_host(buft))) {
         return ggml_backend_alloc_ctx_tensors_from_buft(ctx, buft);
     }
     const size_t size = ggml_backend_alloc_ctx_tensors_from_buft_size(ctx, buft);
-    if (!init.alloc || size == 0 || size > ggml_backend_buft_get_max_size(buft)) {
-        throw std::runtime_error("unsupported strict shared state allocation");
+    ggml_backend_buffer_ptr buffer;
+    if (init.alloc && size != 0 && size <= ggml_backend_buft_get_max_size(buft)) {
+        buffer.reset(init.alloc(buft, size));
     }
-    ggml_backend_buffer_ptr buffer(init.alloc(buft, size));
-    if (!buffer || ggml_backend_buffer_get_type(buffer.get()) != buft || ggml_backend_buffer_get_size(buffer.get()) < size) {
-        throw std::runtime_error("strict shared state allocator unavailable");
+    if (!buffer) {
+        if (init.strict) throw std::runtime_error("strict shared state allocator unavailable");
+        return ggml_backend_alloc_ctx_tensors_from_buft(ctx, buft);
+    }
+    if (ggml_backend_buffer_get_type(buffer.get()) != buft || ggml_backend_buffer_get_size(buffer.get()) < size) {
+        throw std::runtime_error("invalid shared state allocation");
     }
     ggml_tallocr alloc = ggml_tallocr_new(buffer.get());
     for (auto * t = ggml_get_first_tensor(ctx); t; t = ggml_get_next_tensor(ctx, t)) {
@@ -27,7 +33,8 @@ ggml_backend_buffer_t llama_memory_alloc(ggml_context * ctx, ggml_backend_buffer
             throw std::runtime_error("shared state tensor allocation failed");
         }
     }
-    ggml_backend_buffer_clear(buffer.get(), 0);
+    LLAMA_LOG_DEBUG("%s: allocated %zu bytes directly in %s for CPU handoff\n", __func__, size, ggml_backend_buft_name(buft));
+    // llama_memory_bufs::emplace clears this buffer once after allocation.
     return buffer.release();
 }
 

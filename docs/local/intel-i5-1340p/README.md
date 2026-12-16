@@ -2,7 +2,7 @@
 
 This subtree collects the local work on `sigma`: Intel Core i5-1340P, 31 GiB RAM, and a lot of CPU-first experiments that spilled across Qwen, Ornith, Gemma, Maple and later Intel Xe handoff work. The old flat `docs/` list made it too easy to lose chronology, so the benchmark-heavy material is now linked from one page.
 
-**Sigma status, 16 December 2026:** Gemma4-26B-A4B `-it` MXFP4_MOE is the active CPU service at 128K context. The accepted agentic/cache profile is recorded in [the Gemma4 base deployment](../../../benchmarks/intel-1340p/gemma4-base-agentic-20261216/README.md). Qwen4 remains stopped as rollback. See [current operating status](sigma-model-serving.md).
+**Sigma status, 16 December 2026:** Gemma4-26B-A4B `-it` MXFP4_MOE is active at 128K with six Vulkan prefill layers and CPU-repacked decode. The production profile is recorded in [the Gemma4 base deployment](../../../benchmarks/intel-1340p/gemma4-base-agentic-20261216/README.md). Qwen4 remains stopped as rollback. See [current operating status](sigma-model-serving.md).
 
 ## Retained roles and runbooks
 

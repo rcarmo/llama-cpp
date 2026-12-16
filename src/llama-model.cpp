@@ -3390,7 +3390,8 @@ ggml_tensor * llama_model::get_rope_factors(const llama_cparams & cparams, int i
 }
 
 llama_memory_i * llama_model::create_memory(const llama_memory_params & params, const llama_cparams & cparams) const {
-    if (params.init.strict || params.init.deferred) {
+    const bool gemma_kv_destination = params.init.deferred && !params.init.strict && arch == LLM_ARCH_GEMMA4;
+    if (params.init.strict || (params.init.deferred && !gemma_kv_destination)) {
         if (!supports_strict_state_handoff() || cparams.n_seq_max != 1 || params.no_alloc || hparams.swa_type != LLAMA_SWA_TYPE_NONE) {
             throw std::runtime_error("unsupported strict state handoff memory");
         }
@@ -3984,6 +3985,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
                             res = new llama_kv_cache_iswa(
                                     *this,
                                     params.no_alloc,
+                                    hparams,
                                     params.type_k,
                                     params.type_v,
                                     !cparams.flash_attn,
@@ -3996,7 +3998,8 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
                                     nullptr,
                                     filter,
                                     reuse,
-                                    share);
+                                    share,
+                                    params.init);
                         }
                     } else {
                         GGML_ASSERT(!hparams.is_swa_any());

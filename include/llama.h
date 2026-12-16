@@ -438,7 +438,7 @@ extern "C" {
         bool sched_async_cpu; // run CPU graph splits on a worker thread so independent GPU splits overlap them
         bool kv_cpu_shared; // opt-in cached coherent Vulkan KV allocation for in-process CPU handoff
         bool kv_handoff_strict; // one-sequence Qwen35 shared state; fail without mapped allocations
-        bool kv_handoff_destination; // headers only; cannot execute until strict handoff commits
+        bool kv_handoff_destination; // defer KV and compute allocation until handoff commits; Gemma4 uses KV-only transfer
         bool swa_full;    // use full-size SWA cache (https://github.com/ggml-org/llama.cpp/pull/13194#issuecomment-2868343055)
                           // NOTE: setting to false when n_seq_max > 1 can cause bad performance in some cases
                           //       ref: https://github.com/ggml-org/llama.cpp/pull/13845#issuecomment-2924800573

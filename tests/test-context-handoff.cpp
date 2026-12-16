@@ -56,7 +56,8 @@ int main(int argc,char ** argv){
     const bool nemotron_vulkan=argc>1 && (std::strcmp(argv[1],"--nemotron-strict-vulkan")==0 || std::strcmp(argv[1],"--nemotron-moe-strict-vulkan")==0);
     const bool nemotron=nemotron_destination || nemotron_vulkan;
     const bool nemotron_moe=nemotron && std::strstr(argv[1],"-moe-");
-    const bool gemma=argc>1 && std::strcmp(argv[1],"--gemma")==0;
+    const bool gemma_partial=argc>1 && std::strcmp(argv[1],"--gemma-partial-vulkan")==0;
+    const bool gemma=gemma_partial || (argc>1 && std::strcmp(argv[1],"--gemma")==0);
     const bool qwen_destination=argc>1 && std::strcmp(argv[1],"--qwen-strict-destination")==0;
     const bool qwen_mtp_roundtrip=argc>1 && std::strcmp(argv[1],"--qwen-mtp-roundtrip")==0;
     const bool qwen_vulkan=argc>1 && (std::strcmp(argv[1],"--qwen-strict-vulkan")==0 || std::strcmp(argv[1],"--qwen-mtp-vulkan")==0);
@@ -76,7 +77,8 @@ int main(int argc,char ** argv){
     m.add_kv(LLM_KV_ATTENTION_HEAD_COUNT,uint32_t(1));m.add_kv(LLM_KV_ATTENTION_HEAD_COUNT_KV,uint32_t(1));m.add_kv(LLM_KV_ROPE_DIMENSION_COUNT,uint32_t(32));
     m.add_kv(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS,1e-5f);m.add_kv(LLM_KV_TOKENIZER_MODEL,"no_vocab");
     if(qwen){m.add_kv(LLM_KV_ROPE_DIMENSION_SECTIONS,std::vector<uint32_t>{8,8,8,8});if(qwen_mtp)m.add_kv(LLM_KV_NEXTN_PREDICT_LAYERS,uint32_t(1));m.add_kv(LLM_KV_ATTENTION_KEY_LENGTH,uint32_t(32));m.add_kv(LLM_KV_ATTENTION_VALUE_LENGTH,uint32_t(32));m.add_kv(LLM_KV_SSM_CONV_KERNEL,uint32_t(4));m.add_kv(LLM_KV_SSM_INNER_SIZE,uint32_t(4));m.add_kv(LLM_KV_SSM_STATE_SIZE,uint32_t(4));m.add_kv(LLM_KV_SSM_TIME_STEP_RANK,uint32_t(1));m.add_kv(LLM_KV_SSM_GROUP_COUNT,uint32_t(1));m.add_kv(LLM_KV_FULL_ATTENTION_INTERVAL,uint32_t(2));}
-    if(gemma){m.add_kv(LLM_KV_EMBEDDING_LENGTH_PER_LAYER,uint32_t(16));m.add_kv(LLM_KV_ATTENTION_SHARED_KV_LAYERS,uint32_t(0));m.add_kv(LLM_KV_ATTENTION_KEY_LENGTH,uint32_t(32));m.add_kv(LLM_KV_ATTENTION_VALUE_LENGTH,uint32_t(32));m.add_kv(LLM_KV_ATTENTION_KEY_LENGTH_SWA,uint32_t(32));m.add_kv(LLM_KV_ATTENTION_VALUE_LENGTH_SWA,uint32_t(32));m.add_kv(LLM_KV_ROPE_FREQ_BASE_SWA,10000.0f);m.add_kv(LLM_KV_ATTENTION_SLIDING_WINDOW,uint32_t(64));m.add_kv(LLM_KV_ATTENTION_SLIDING_WINDOW_PATTERN,std::vector<uint32_t>{1,1,1,1,0});}
+    const std::vector<uint32_t> gemma_swa = gemma_partial ? std::vector<uint32_t>{0,1,1,1,0} : std::vector<uint32_t>{1,1,1,1,0};
+    if(gemma){m.add_kv(LLM_KV_EMBEDDING_LENGTH_PER_LAYER,uint32_t(16));m.add_kv(LLM_KV_ATTENTION_SHARED_KV_LAYERS,uint32_t(0));m.add_kv(LLM_KV_ATTENTION_KEY_LENGTH,uint32_t(32));m.add_kv(LLM_KV_ATTENTION_VALUE_LENGTH,uint32_t(32));m.add_kv(LLM_KV_ATTENTION_KEY_LENGTH_SWA,uint32_t(32));m.add_kv(LLM_KV_ATTENTION_VALUE_LENGTH_SWA,uint32_t(32));m.add_kv(LLM_KV_ROPE_FREQ_BASE_SWA,10000.0f);m.add_kv(LLM_KV_ATTENTION_SLIDING_WINDOW,uint32_t(64));m.add_kv(LLM_KV_ATTENTION_SLIDING_WINDOW_PATTERN,gemma_swa);}
     if(nemotron){
         m.add_kv(LLM_KV_GENERAL_ARCHITECTURE,nemotron_moe?"nemotron_h_moe":"nemotron_h");
         m.add_kv(LLM_KV_ATTENTION_LAYERNORM_EPS,1e-5f);
@@ -136,10 +138,11 @@ int main(int argc,char ** argv){
     }
     if(vulkan || qwen_mtp_roundtrip){
         const char * path=vulkan?argv[3]:"test-qwen-mtp-roundtrip.gguf";
-        {llama_model_saver saver(model.get());saver.add_kv_from_model();if(gemma){saver.add_kv(LLM_KV_ATTENTION_SLIDING_WINDOW_PATTERN,std::vector<uint32_t>{1,1,1,1,0});saver.add_kv(LLM_KV_EMBEDDING_LENGTH_PER_LAYER,uint32_t(16));saver.add_kv(LLM_KV_ATTENTION_SHARED_KV_LAYERS,uint32_t(0));saver.add_kv(LLM_KV_ATTENTION_KEY_LENGTH_SWA,uint32_t(32));saver.add_kv(LLM_KV_ATTENTION_VALUE_LENGTH_SWA,uint32_t(32));saver.add_kv(LLM_KV_ROPE_FREQ_BASE_SWA,10000.0f);}saver.add_tensors_from_model();saver.save(path);}
+        {llama_model_saver saver(model.get());saver.add_kv_from_model();if(gemma){saver.add_kv(LLM_KV_ATTENTION_SLIDING_WINDOW_PATTERN,gemma_swa);saver.add_kv(LLM_KV_EMBEDDING_LENGTH_PER_LAYER,uint32_t(16));saver.add_kv(LLM_KV_ATTENTION_SHARED_KV_LAYERS,uint32_t(0));saver.add_kv(LLM_KV_ATTENTION_KEY_LENGTH_SWA,uint32_t(32));saver.add_kv(LLM_KV_ATTENTION_VALUE_LENGTH_SWA,uint32_t(32));saver.add_kv(LLM_KV_ROPE_FREQ_BASE_SWA,10000.0f);}saver.add_tensors_from_model();saver.save(path);}
         model.reset();model.reset(llama_model_load_from_file(path,mp));GGML_ASSERT(model);
         if(qwen_mtp_roundtrip){GGML_ASSERT(model->hparams.n_layer_all==3&&model->hparams.n_layer()==2&&!model->hparams.is_recr(2));std::remove(path);std::puts("PASS: embedded Qwen MTP GGUF round-trip preserves all-layer recurrent metadata");return 0;}
-        mp.n_gpu_layers=999;gpu.reset(llama_model_load_from_file(path,mp));GGML_ASSERT(gpu);
+        mp.n_gpu_layers=gemma_partial ? 3 : 999;gpu.reset(llama_model_load_from_file(path,mp));GGML_ASSERT(gpu);
+        if (gemma_partial) GGML_ASSERT(gpu->tensors_by_name.size() > model->tensors_by_name.size());
     }
     auto cp=llama_context_default_params();cp.n_ctx=gemma?512:(qwen||nemotron)?32:256;cp.swa_full=false;cp.n_batch=32;cp.n_ubatch=32;cp.n_threads=2;cp.n_threads_batch=2;
     if(strict_vulkan)cp.n_rs_seq=3;
@@ -178,6 +181,7 @@ int main(int argc,char ** argv){
     }
     auto source_cp=cp;if(vulkan){source_cp.offload_kqv=true;source_cp.op_offload=true;source_cp.kv_cpu_shared=true;}
     auto destination_cp=cp;
+    if (gemma_partial) destination_cp.kv_handoff_destination = true;
     if(strict_vulkan){source_cp.kv_handoff_strict=true;source_cp.kv_cpu_shared=false;destination_cp.kv_handoff_strict=true;destination_cp.kv_handoff_destination=true;}
     context src(llama_init_from_model(vulkan?gpu.get():model.get(),source_cp),llama_free),dst(llama_init_from_model(model.get(),destination_cp),llama_free),reference(llama_init_from_model(model.get(),cp),llama_free);
     if (!src || !dst || !reference) {
@@ -185,9 +189,18 @@ int main(int argc,char ** argv){
                 src != nullptr, dst != nullptr, reference != nullptr, qwen, vulkan, cp.n_ctx);
     }
     GGML_ASSERT(src && dst && reference);
+    const auto check_deferred = [&] {
+        GGML_ASSERT(!llama_get_memory(dst.get()));
+        for (const auto & entry : llama_get_memory_breakdown(dst.get())) {
+            GGML_ASSERT(entry.second.context == 0 && entry.second.compute == 0);
+        }
+        llama_token token = 3;
+        GGML_ASSERT(llama_decode(dst.get(), llama_batch_get_one(&token, 1)) != 0);
+    };
+    if (gemma_partial) check_deferred();
     context rollback_control(nemotron_vulkan?llama_init_from_model(gpu.get(),source_cp):nullptr,llama_free);
     if(nemotron_vulkan) GGML_ASSERT(rollback_control);
-    if(gemma){auto kv=dynamic_cast<llama_kv_cache_iswa *>(llama_get_memory(src.get()));GGML_ASSERT(kv && kv->get_base()->get_size()==512 && kv->get_swa()->get_size()==256);GGML_ASSERT(kv->get_base()->get_layer_ids().size()==1 && kv->get_swa()->get_layer_ids().size()==4);}
+    if(gemma){auto kv=dynamic_cast<llama_kv_cache_iswa *>(llama_get_memory(src.get()));GGML_ASSERT(kv && kv->get_base()->get_size()==512 && kv->get_swa()->get_size()==256);GGML_ASSERT(kv->get_base()->get_layer_ids().size()==(gemma_partial ? 2 : 1) && kv->get_swa()->get_layer_ids().size()==(gemma_partial ? 3 : 4));}
     if(strict_vulkan){
         for(int i=0;i<3;++i){step(src.get(),i+3,i);if(rollback_control)step(rollback_control.get(),i+3,i);}
         auto qbatch=llama_batch_init(4,0,1);qbatch.n_tokens=4;
@@ -196,21 +209,38 @@ int main(int argc,char ** argv){
         if(rollback_control) GGML_ASSERT(llama_decode(rollback_control.get(),qbatch)==0);
         llama_batch_free(qbatch);
     }else for(int i=0;i<7;++i){step(src.get(),i+3,i);if(!vulkan)step(reference.get(),i+3,i);}
-    const auto original=state(src.get()),empty=strict_vulkan?std::vector<uint8_t>{}:state(dst.get());llama_kv_handoff_result result{};
+    const bool deferred = destination_cp.kv_handoff_destination;
+    const auto original=state(src.get()),empty=deferred?std::vector<uint8_t>{}:state(dst.get());llama_kv_handoff_result result{};
     if(!vulkan){GGML_ASSERT(!llama_kv_handoff_cpu(dst.get(),src.get(),false,&result));GGML_ASSERT(state(dst.get())==empty && state(src.get())==original);}
     else GGML_ASSERT(llama_state_set_data(reference.get(),original.data(),original.size())==original.size());
     if(rollback_control) GGML_ASSERT(state(rollback_control.get())==original);
     auto borrower_cp=cp;borrower_cp.ctx_other=src.get();
     context borrower(llama_init_from_model(model.get(),borrower_cp),llama_free);GGML_ASSERT(borrower);
-    GGML_ASSERT(!llama_kv_handoff_cpu(dst.get(),src.get(),!strict_vulkan,&result));if(!strict_vulkan)GGML_ASSERT(state(dst.get())==empty);
+    GGML_ASSERT(!llama_kv_handoff_cpu(dst.get(),src.get(),!strict_vulkan,&result));if(!deferred)GGML_ASSERT(state(dst.get())==empty);
     if(nemotron) GGML_ASSERT(!llama_get_memory(dst.get()) && state(src.get())==original);
     borrower.reset();
     auto cancel=[](void *){return true;};llama_set_abort_callback(dst.get(),cancel,nullptr);
-    GGML_ASSERT(!llama_kv_handoff_cpu(dst.get(),src.get(),!strict_vulkan,&result));if(!strict_vulkan)GGML_ASSERT(state(dst.get())==empty);
+    GGML_ASSERT(!llama_kv_handoff_cpu(dst.get(),src.get(),!strict_vulkan,&result));if(!deferred)GGML_ASSERT(state(dst.get())==empty);
     if(nemotron) GGML_ASSERT(!llama_get_memory(dst.get()) && state(src.get())==original);
     llama_set_abort_callback(dst.get(),nullptr,nullptr);
+    if (gemma_partial) {
+        // Cancel after prepare, when both GPU views and CPU ownership moves have been staged.
+        int checks = 0;
+        auto cancel_prepared = [](void * data) { return ++*static_cast<int *>(data) == 2; };
+        llama_set_abort_callback(dst.get(), cancel_prepared, &checks);
+        GGML_ASSERT(!llama_kv_handoff_cpu(dst.get(), src.get(), false, &result));
+        GGML_ASSERT(checks == 2 && result.shared_bytes == 0 && result.copied_bytes == 0);
+        GGML_ASSERT(state(src.get()) == original);
+        llama_set_abort_callback(dst.get(), nullptr, nullptr);
+        GGML_ASSERT(!llama_kv_handoff_cpu(reference.get(), dst.get(), false, &result));
+        GGML_ASSERT(llama_state_set_data(dst.get(), original.data(), original.size()) == 0);
+        std::vector<uint8_t> sequence(llama_state_seq_get_size(src.get(), 0));
+        GGML_ASSERT(llama_state_seq_get_data(src.get(), sequence.data(), sequence.size(), 0) == sequence.size());
+        GGML_ASSERT(llama_state_seq_set_data(dst.get(), sequence.data(), sequence.size(), 0) == 0);
+        check_deferred();
+    }
     std::fprintf(stderr,"TRANSFER\n");
-    GGML_ASSERT(llama_kv_handoff_cpu(dst.get(),src.get(),!strict_vulkan,&result));GGML_ASSERT(vulkan?(result.shared_bytes>0 && result.copied_bytes==0):(result.shared_bytes==0 && result.copied_bytes>0));
+    GGML_ASSERT(llama_kv_handoff_cpu(dst.get(),src.get(),!vulkan,&result));GGML_ASSERT(vulkan?(result.shared_bytes>0 && result.copied_bytes==0):(result.shared_bytes==0 && result.copied_bytes>0));
     std::fprintf(stderr,"HANDOFF shared=%zu copied=%zu\n",result.shared_bytes,result.copied_bytes);
     if(strict_vulkan){
         GGML_ASSERT(llama_n_rs_seq(dst.get())==3);

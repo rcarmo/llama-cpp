@@ -108,7 +108,7 @@ inline json make_health_status(
         const std::string & model,
         int32_t context_size,
         bool processing,
-        bool target_only,
+        const char * mode,
         bool vulkan_model_resident,
         const inference_route_snapshot & current,
         const inference_lifetime_snapshot * lifetime = nullptr) {
@@ -121,7 +121,7 @@ inline json make_health_status(
         {"zero_copy_ready", current.zero_copy_ready},
         {"current_shared_bytes", current.shared_bytes},
         {"current_copied_bytes", current.copied_bytes},
-        {"mode", target_only ? "qwen35-target" : "gemma4-mtp"},
+        {"mode", mode},
         {"vulkan_model_resident", vulkan_model_resident},
     };
     if (lifetime) {

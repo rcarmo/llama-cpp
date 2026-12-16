@@ -48,6 +48,13 @@ public:
         const  layer_reuse_cb & reuse,
         const  layer_share_cb & share);
 
+    llama_kv_cache_iswa(
+            const llama_model & model, bool no_alloc, const llama_hparams & hparams,
+            ggml_type type_k, ggml_type type_v, bool v_trans, bool offload, bool swa_full, bool unified,
+            uint32_t kv_size, uint32_t n_seq_max, uint32_t n_ubatch, llama_memory_t mem_other,
+            const layer_filter_cb & filter, const layer_reuse_cb & reuse, const layer_share_cb & share,
+            const llama_memory_init & init);
+
     ~llama_kv_cache_iswa() = default;
 
     void init_cpu_shared(const llama_memory_alloc_cb & alloc) override;

@@ -130,7 +130,7 @@ int main() {
         4096,
         0,
     };
-    const json busy_health = gemma_hybrid::make_health_status("model", 2048, true, true, true, health_current);
+    const json busy_health = gemma_hybrid::make_health_status("model", 2048, true, "qwen35-target", true, health_current);
     const json expected_busy_health = {
         {"status", "ok"},
         {"model", "model"},
@@ -144,8 +144,9 @@ int main() {
         {"vulkan_model_resident", true},
     };
     CHECK(busy_health == expected_busy_health);
+    CHECK(gemma_hybrid::make_health_status("model", 4096, false, "gemma4-target", false, health_current)["mode"] == "gemma4-target");
     const gemma_hybrid::inference_lifetime_snapshot health_lifetime = {2, 3, 8192, 0};
-    const json idle_health = gemma_hybrid::make_health_status("model", 32768, false, false, true, health_current, &health_lifetime);
+    const json idle_health = gemma_hybrid::make_health_status("model", 32768, false, "gemma4-mtp", true, health_current, &health_lifetime);
     const json expected_idle_health = {
         {"status", "ok"},
         {"model", "model"},

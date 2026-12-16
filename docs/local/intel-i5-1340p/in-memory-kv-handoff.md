@@ -25,7 +25,7 @@ The executable has a 4096-token prompt cap and 256-token output cap. It keeps hi
 
 ## API contract
 
-Set `llama_context_params.kv_cpu_shared = true` on the source before context creation. The backend registry exposes `ggml_backend_vk_alloc_cpu_shared_buffer` and `ggml_backend_vk_buffer_cpu_view`; llama discovers them without linking directly against Vulkan. Unsupported allocation requests keep ordinary KV buffers. Initial implementation replaces initial KV buffers before graph creation, so temporary old/new KV allocation overlap must fit.
+Set `llama_context_params.kv_cpu_shared = true` on the source before context creation. The backend registry exposes `ggml_backend_vk_alloc_cpu_shared_buffer` and `ggml_backend_vk_buffer_cpu_view`; llama discovers them without linking directly against Vulkan. Unsupported allocation requests keep ordinary KV buffers. Gemma4 ISWA allocates CPU-visible Vulkan K/V directly, without first allocating ordinary Vulkan K/V. The older replacement path remains for other supported cache types.
 
 Call:
 
@@ -37,7 +37,7 @@ bool ok = llama_kv_handoff_cpu(dst, src, /* allow_copy */ true, &result);
 Caller requirements:
 
 - Serialise both contexts, all associated memory handles and inference calls. This synchronous API does not implement cross-thread admission or locks for arbitrary existing memory handles.
-- Destination must have no cached tokens, no GPU weight layers, `offload_kqv=false`, and `op_offload=false`.
+- Destination must have no cached tokens, no GPU weight layers, `offload_kqv=false`, and `op_offload=false`. A single-sequence Gemma4 ISWA destination with F16 K/V can set `kv_handoff_destination=true` to defer K/V and compute buffers. Before commit it cannot decode, restore state or lend its cache.
 - Source/destination must use the same immutable model object or independently load the same local GGUF file snapshot. Snapshot identity uses file device/inode/size/timestamps on POSIX; it is not a cryptographic content hash. Do not modify files in place. Unsupported independent-file identity on other platforms rejects.
 - Context/microbatch geometry, types, tensor strides, layer identities, KV streams, full/SWA ring capacities, rotations and RoPE configuration must agree. No transposition, ring resizing or quantisation conversion occurs.
 - Plain KV and ISWA caches are supported. Derived, recurrent and hybrid caches reject unless they implement a separate compatible transaction. Shifted or pending-copy caches reject.
@@ -49,7 +49,9 @@ On rejection, return is false, result is zeroed and neither KV owner changes. Pr
 
 Handoff acquires host visibility once per unique source KV allocation and retains one complete CPU view of that allocation. Tensor and stream metadata bind checked offsets inside it; padding and the original allocation lifetime remain retained, as with the earlier per-tensor Vulkan views. Unsupported allocation results are cached during preparation so they do not cause repeated capability probes. `memory_breakdown()` counts each retained allocation once.
 
-`allow_copy=false` requires every tensor's source allocation to have a retained CPU view; unsupported allocations reject the entire move. `allow_copy=true` permits per-tensor CPU allocation and at most 1 MiB scratch while copying payload chunks. It can therefore report mixed shared/copied bytes. These counters count logical K/V tensor bytes, not physical allocation residency or padding.
+`allow_copy=false` requires every tensor's source allocation to have a retained CPU view or, for partially offloaded Gemma4, to be a native CPU allocation owned by the source cache. The latter moves to the destination only at commit. Unsupported allocations reject the entire move. `allow_copy=true` permits per-tensor CPU allocation and at most 1 MiB scratch while copying payload chunks. It can therefore report mixed shared/copied bytes. These counters count logical K/V tensor bytes, not physical allocation residency or padding. `shared_bytes` includes native CPU allocations moved without copying; it is not a measure of Vulkan-mapped bytes alone.
+
+Gemma4 CPU and Vulkan loads can have different numbers of in-memory tensors because tied embeddings and shared RoPE factors may be duplicated across buffer types. The non-strict Gemma4 handoff checks the immutable GGUF identity and compares logical names, types and shapes on both sides, including agreement among duplicates. It does not relax KV geometry checks.
 
 ## Token state, outputs and MTP
 
@@ -61,7 +63,7 @@ For Gemma MTP, destroy borrower/assistant contexts before moving the target. Cre
 
 Use `test-kv-handoff`, `test-context-handoff` and `test-context-handoff-gemma` for CPU transaction and continuation gates. Tests cover plain/ISWA metadata/payload, retained synthetic aliases, copy fallback, cancellation, uncommitted transaction destruction, borrowed caches, invalid layouts, occupied destination, independent sequences and source destruction. Synthetic model fixtures must initialise optional RoPE factors to nonzero values.
 
-A manual Vulkan mode of `test-context-handoff --gemma BACKEND_LIBRARY TEMP_GGUF` creates a tiny synthetic GGUF, loads CPU/Vulkan copies and compares the CPU continuation after zero-copy handoff with a same-state copied reference. The temporary model file is a test fixture; no KV state file is used by the handoff. Do not run this mode without GPU/resource coordination. Exact same-backend logits in this fixture are a correctness check, not a general cross-backend token-equality gate.
+A manual Vulkan mode of `test-context-handoff --gemma BACKEND_LIBRARY TEMP_GGUF` creates a tiny synthetic GGUF, loads CPU/Vulkan copies and compares the CPU continuation after zero-copy handoff with a same-state copied reference. Use `--static` as the backend argument for a linked Vulkan build. The `--gemma-partial-vulkan` variant tests mixed CPU/Vulkan K/V in both attention caches, placement-dependent tensor duplication and cancellation after preparation. The temporary model file is a test fixture; no KV state file is used by the handoff. Do not run this mode without GPU/resource coordination. Exact same-backend logits in this fixture are a correctness check, not a general cross-backend token-equality gate.
 
 ## Measured results
 

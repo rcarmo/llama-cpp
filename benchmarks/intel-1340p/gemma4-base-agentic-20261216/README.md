@@ -1,6 +1,6 @@
-# Gemma4 26B-A4B agentic CPU profile on Sigma, 16 December 2026
+# Gemma4 26B-A4B agentic serving on Sigma, 16 December 2026
 
-Sigma runs the instruction-tuned `gemma-4-26B-A4B-it-MXFP4_MOE.gguf` model with one 131,072-token slot, eight CPU workers, `ubatch=512`, CPU MXFP4 repack, F16 K/V, Flash Attention off and no MTP. CPU repack reduced the warmed 512-prompt/64-output whole-request median by 13.88% against the selected no-repack profile. Agentic prompt caching reduced a warmed tool-result continuation from 18.87 s to 5.11 s by reusing 163 prompt tokens.
+The CPU baseline ran the instruction-tuned `gemma-4-26B-A4B-it-MXFP4_MOE.gguf` model with one 131,072-token slot, eight CPU workers, `ubatch=512`, CPU MXFP4 repack, F16 K/V, Flash Attention off and no MTP. CPU repack reduced the warmed 512-prompt/64-output whole-request median by 13.88% against the selected no-repack profile. Agentic prompt caching reduced a warmed tool-result continuation from 18.87 s to 5.11 s by reusing 163 prompt tokens.
 
 ## Model package
 
@@ -13,7 +13,7 @@ The target comes from `unsloth/gemma-4-26B-A4B-it-GGUF` at revision `c099eb48e66
 
 The files are stored in `projects/models/gemma-4-26b-base-mxfp4-moe/`. The main model is active. The MTP file remains an installed comparison artefact but is not active because it failed the retained speed screen.
 
-## Live configuration
+## CPU rollback configuration
 
 - Endpoint: `http://192.168.1.70:11434/`.
 - Alias: `gemma4-26b-a4b-mxfp4-it`.
@@ -26,9 +26,9 @@ The files are stored in `projects/models/gemma-4-26b-base-mxfp4-moe/`. The main 
 - K/V: F16, Flash Attention off.
 - Prompt cache: 512 MiB; prompt caching enabled for agentic append reuse.
 - MTP: off.
-- MXFP4 CPU repack: on. The live command omits `--no-repack` and uses the existing x86 8x8 gemv/gemm path.
+- MXFP4 CPU repack: on. The CPU command omits `--no-repack` and uses the existing x86 8x8 gemv/gemm path.
 - GPU: no model offload; this profile is CPU-only.
-- Limits: `CPUQuota=800%`, `MemoryMax=24964497408`, `MemorySwapMax=0`.
+- Current limits: `CPUQuota=800%`, `MemoryMax=28G`, `MemorySwapMax=0`. The initial CPU and repack measurements below used a 23.25 GiB memory cap.
 
 Qwen4 remains stopped. Its 128K `9bfbd1d87` runtime and model files remain installed for rollback.
 
@@ -86,6 +86,34 @@ The slot reports `n_ctx=131072`. The embedded UI returns HTTP 200. The repack pr
 
 The preflight did not test a prompt near 128K capacity. It verifies the configured slot, model load, UI, generation, agentic append cache, cancellation and resource limits. Near-capacity prompt quality and latency remain unmeasured for this model.
 
+## 4K split prefill canary
+
+The 4K loopback canaries used the same instruction-tuned GGUF, six GPU layers, F16 K/V, Flash Attention off, eight decode and sixteen batch threads, batch/ubatch 512 and CPU repack off. Both ran with a 14 GiB cgroup limit and swap disabled while the 128K CPU-repack service continued serving.
+
+- The two loads had 658 and 660 tensor instances. They matched all 658 logical layouts; tied weights and RoPE factors can have extra copies on different buffer types. The immutable-file, context and KV geometry checks remained in force.
+- The mixed full-attention and sliding-window caches transferred 440,401,920 logical bytes (420 MiB) with zero payload copies. A synthetic mixed-placement fixture matched a CPU continuation from the same saved bytes exactly, including after destruction of the source context/model. Cancellation after preparation left both owners unchanged.
+- HTTP qualification returned `get_fixture({"id":"blue"})` as a structured tool call. Its result turn reused 72 tokens on CPU and returned the value `SPRUCE`. The Web UI returned 200. Cancelling an SSE request returned 499 and ended the stream; the next independent request returned `READY` and completed another zero-copy handoff.
+- The source allocates CPU-visible Vulkan K/V directly. The destination defers K/V and compute buffers until the handoff commits, avoiding a second K/V allocation. The fixture verifies that cancellation and rejected restores leave the destination unallocated.
+- Releasing GPU weights after the handoff (`--release-gpu-after-handoff 1`) hit the cap on recovery: 19,379 `memory.events:max` events. Keeping GPU weights resident (`--release-gpu-after-handoff 0`) passed the same functional checks at 12,475,465,728 bytes peak (11.62 GiB), with zero limit events, swap or OOM. These are canary runs; they do not establish a speedup.
+
+See [the handoff contract and fixture commands](../../../docs/local/intel-i5-1340p/in-memory-kv-handoff.md).
+
+## Production split at 128K
+
+`llama-gemma4-26b-a4b-mxfp4-moe-128k-split.service` serves `192.168.1.70:11434` from `~/.local/lib/llama-gemma4-26b-a4b/split-a5878366d5f0/bin`. It uses six Vulkan layers for cold prefill, resident GPU weights, CPU repack for decode, batch 512, microbatch 128, F16 K/V, Flash Attention off, and no MTP. Decode uses eight workers on `0xff`; batch uses sixteen on `0xffff`. The service has a 28 GiB cap, swap disabled and an eight-core CPU quota. The current conversation's exact appended prefix is retained on CPU. This service does not provide the previous server's 512 MiB multi-prompt cache or raw `/completion` interface. The configured output cap is 4,096 tokens. Near-capacity prompts have not been tested.
+
+The matched cold HTTP workload used 587 prompt tokens and 64 generated tokens, with seed 42, greedy sampling, no reused prefix, and EOS disabled. Measurements ran in sequential CPU and split groups on the same host; they were not counterbalanced. Overall throughput divides total successfully processed prompt and output tokens by total HTTP wall time across all three attempts. There were no retries in either qualifying group.
+
+| Profile | Completed | Median HTTP wall | Overall tok/s | Generated tok/s including prefill |
+|---|---:|---:|---:|---:|
+| CPU repack | 3/3 | 53.38 s | 11.73 | 1.15 |
+| Six-layer split | 3/3 | 27.73 s | 22.11 | 2.17 |
+| Live split smoke | 1/1 | 30.33 s | 21.47 | 2.11 |
+
+Aggregate throughput rose 88.4%. In the live smoke, CPU decode ran at 9.91 tok/s and the handoff took 4.80 ms with 4,288,675,840 logical bytes shared and zero copied. The 12- and 16-layer profiles completed none of three attempts each: both failed the handoff; the 16-layer profile also hit the memory cap. The earlier full-Vulkan timings used a different prompt and are not directly comparable.
+
+The live check verified the UI, one 131,072-token slot, a structured tool call, a correct `SPRUCE` result with 72 tokens reused in 4.45 s, and SSE cancellation followed by a successful independent request. The live smoke peaked at 25.93 GiB with zero limit events, swap and OOM. Loopback preflight peaked at 26.78 GiB. The warm tool result is a functional check, not a paired speed comparison.
+
 ## Rollback
 
 Keep these installed assets for rollback:
@@ -93,4 +121,24 @@ Keep these installed assets for rollback:
 - Gemma 4K profile: rerun the same runtime and model with `-c 4096`, `-ub 512`, CPU8, `--cache-prompt` and `--cache-ram 512`.
 - Qwen4 128K: `/var/home/agent/.local/lib/llama-qwen4-sigma/9bfbd1d87/bin/llama-server`, with the retained 128K Qwen source/runtime configuration.
 
-For the repack rollback, stop `llama-gemma4-26b-a4b-mxfp4-moe-128k-agentic.service`, then start the same command with `--no-repack`. The exact model, 128K slot, worker, batch, cache, Flash Attention and MTP settings remain unchanged. Verify `/health`, `/slots`, the embedded UI, `n_ctx=131072`, one tool call, one tool-result continuation, zero swap and zero OOM events before declaring rollback complete. A 4K fallback can additionally restore `-c 4096`; it is a separate rollback state.
+To roll back on Sigma as the service user:
+
+```sh
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+bin=$HOME/.local/lib/llama-gemma4-26b-a4b/343c4216e/bin
+model=$HOME/workspace/projects/models/gemma-4-26b-base-mxfp4-moe/gemma-4-26B-A4B-it-MXFP4_MOE.gguf
+test -x "$bin/llama-server" && test -r "$model" &&
+systemctl --user stop llama-gemma4-26b-a4b-mxfp4-moe-128k-split.service &&
+systemd-run --user --unit=llama-gemma4-26b-a4b-mxfp4-moe-128k-agentic.service \
+  -p Type=exec -p CPUQuota=800% -p MemoryMax=28G -p MemorySwapMax=0 -p TimeoutStopSec=30 \
+  --setenv=LD_LIBRARY_PATH="$bin" -- "$bin/llama-server" -m "$model" \
+  --alias gemma4-26b-a4b-mxfp4-it --host 192.168.1.70 --port 11434 \
+  --webui --no-ui-mcp-proxy --cors-origins http://192.168.1.70:11434 \
+  -c 131072 -np 1 -b 512 -ub 512 -t 8 -tb 16 -C 0xff -Cb 0xffff \
+  --cpu-strict 1 --cpu-strict-batch 1 --device none -ngl 0 --load-mode mmap --lazy-mode on --fit off \
+  --cache-type-k f16 --cache-type-v f16 --flash-attn off --no-kv-offload --no-op-offload \
+  --no-host --cache-ram 512 --cache-prompt --jinja --reasoning auto --no-warmup
+```
+
+Verify `/health`, one 131,072-token slot in `/slots`, the embedded UI, one tool call and result continuation, and zero swap or OOM events. A 4K fallback is a separate rollback state.

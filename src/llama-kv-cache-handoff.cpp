@@ -1,6 +1,7 @@
 #include "llama-kv-cache.h"
 #include "llama-kv-cache-iswa.h"
 #include "llama-impl.h"
+#include "llama-model.h"
 #include <cstring>
 #include <limits>
 #include <map>
@@ -62,12 +63,14 @@ void llama_kv_cache::init_cpu_shared(const llama_memory_alloc_cb & alloc) {
 struct llama_kv_cache::handoff : llama_memory_transfer_i {
     llama_kv_cache & dst;
     std::vector<ggml_backend_buffer_ptr> buffers;
+    std::vector<std::pair<size_t, ggml_backend_buffer_ptr *>> host_moves;
     std::vector<binding> bindings;
     llama_kv_cells_vec cells;
     std::vector<uint32_t> heads;
     std::vector<uint32_t> streams;
     handoff(llama_kv_cache & dst, const llama_kv_cache & src) : dst(dst), cells(src.v_cells), heads(src.v_heads), streams(src.seq_to_stream) {}
     void commit() noexcept override {
+        for (const auto & move : host_moves) buffers[move.first] = std::move(*move.second);
         for (const auto & b : bindings) bind(b);
         dst.v_cells.swap(cells);
         dst.v_heads.swap(heads);
@@ -113,14 +116,29 @@ llama_memory_transfer_ptr llama_kv_cache::prepare_handoff(llama_memory_i & sourc
         if (offset>allocation_size || n>allocation_size-offset) return nullptr;
         auto entry=allocations.find(s->buffer);
         if (entry==allocations.end()) {
-            ggml_backend_buffer_ptr acquired(view(s->buffer,0,allocation_size));
-            if (acquired && (!ggml_backend_buffer_is_host(acquired.get()) ||
-                ggml_backend_buffer_get_size(acquired.get())<allocation_size ||
-                !ggml_backend_buffer_get_base(acquired.get()))) return nullptr;
-            auto retained=acquired.get();
-            if (acquired) {
-                ggml_backend_buffer_set_usage(acquired.get(), GGML_BACKEND_BUFFER_USAGE_ANY);
-                result->buffers.push_back(std::move(acquired));
+            ggml_backend_buffer_t retained = nullptr;
+            // Gemma split prefill keeps some K/V on CPU. Move the owned allocation only at commit.
+            if (src->model.arch == LLM_ARCH_GEMMA4 && src->model.n_devices() > 0 && src->model.n_gpu_layers() > 0 &&
+                    ggml_backend_buffer_get_type(s->buffer) == ggml_backend_cpu_buffer_type()) {
+                for (auto & cb : src->ctxs_bufs) {
+                    if (cb.second.get() == s->buffer) {
+                        result->host_moves.emplace_back(result->buffers.size(), &cb.second);
+                        result->buffers.emplace_back();
+                        retained = s->buffer;
+                        break;
+                    }
+                }
+            }
+            if (!retained) {
+                ggml_backend_buffer_ptr acquired(view(s->buffer,0,allocation_size));
+                if (acquired && (!ggml_backend_buffer_is_host(acquired.get()) ||
+                    ggml_backend_buffer_get_size(acquired.get())<allocation_size ||
+                    !ggml_backend_buffer_get_base(acquired.get()))) return nullptr;
+                retained=acquired.get();
+                if (acquired) {
+                    ggml_backend_buffer_set_usage(acquired.get(), GGML_BACKEND_BUFFER_USAGE_ANY);
+                    result->buffers.push_back(std::move(acquired));
+                }
             }
             entry=allocations.emplace(s->buffer,retained).first;
         }
