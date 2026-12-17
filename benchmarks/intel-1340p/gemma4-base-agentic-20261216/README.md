@@ -222,6 +222,23 @@ Each fresh-process pair used CPU8/`0xff`, the same three-layer Vulkan prefill, a
 
 Median paired throughput rose 6.54% on the warm workload. The cold seed was slower in two pairs and was measured separately. The held-out snapshot hit took 0.502 s. Cutover verified one 128K slot, UI, tool call and result reuse, SSE cancellation and recovery, and zero-copy handoff. The live snapshot hit reused 139/140 tokens in 0.532 s, including 66.9 ms to restore 31,993,944 bytes. Live cgroup peak was 26.32 GiB with zero swap, `max` or OOM events. A populated near-128K prompt was not part of this test.
 
+### Warm decode follow-up screens
+
+No candidate qualified for another rollout. A 192-token continuation on `3f7816f7e` took 22.025 s over HTTP and reused 18 of 65 prompt tokens. Function sampling after the first token attributed 68.6% of sampled user cycles to Q8_0 dots, 13.7% to MXFP4 gate/up and 10.0% to Q5_1 expert-down. There were no lost samples or new cgroup `max`, swap or OOM events. Cycle shares do not identify individual Q8_0 tensors or establish memory bandwidth. A separate tensor-attribution run stopped before instrumentation: the fresh control hit the 28 GiB cap with 106,500 `max` events. The guard restored the exact live runtime.
+
+| Offline screen | Result |
+|---|---|
+| MXFP4 gate/up, VNNI with the existing layout | Real-weight parity passed. Eight-thread routed median throughput fell 0.69%; one strided/skipped pair fell 17.13%. |
+| MXFP4 gate/up, four-byte row interleave | Parity passed. Median routed throughput changed by -0.46% all-active and +1.05% strided/skipped. |
+| Tied Q8_0 vocabulary head, existing two-row dot | Bit-exact. Lost all five pairs, with a 7.33% median throughput loss. |
+| Tied Q8_0 vocabulary head on Iris Xe | Top-1 matched on all eight seeds. Resident-weight wall including upload and readback was 23.02-27.65 ms versus 17.98-18.55 ms on CPU. |
+| Q8_0, corrected unsigned VNNI dot | Bit-exact on six matrices. Vocabulary throughput rose 1.37% versus the shipped path. Dense throughput fell 1.30% versus the same scheduler with the existing dot. |
+| Q8_0, contiguous rows with the existing dot | Bit-exact across five seeds and 206 matrices. Saved 1.47 ms per simulated token (median of five pairs), below the 3 ms offline gate. |
+
+The contiguous-row test reads 205 real attention and shared FFN projections (1.75 GB) in model order, plus the 784 MB head. It reuses the deployed quantizer, dot product and mapped weights. It omits attention, experts and HTTP; it is a scheduling screen, not an end-to-end speedup.
+
+Prompt lookup also failed its offline gate. With the deployed Gemma4 tokenizer and chat template, all three reconstructed prompt counts matched the observed requests. Replaying retokenized visible output against 2-, 3-, 4- and 6-token history matches (cap 8) avoided at most 2 of 191 target passes on the warm prose fixture (1.05%, assuming free verification; gate 8%). The label append had no proposals. The tool result yielded four matches with 2-token lookup, but visible retokenization recovered only 7 of 11 generated tokens. This is coverage on three fixtures, not a verifier or transport benchmark. No lookup code was added to the server.
+
 ## Rollback
 
 To roll back file-backed Q5_1 packing, use `split-77abf824b/bin` for both executable and libraries. Keep the three-layer flags, 160 MiB snapshot budget and 32×32 tile setting, and omit `GGML_CPU_REPACK_Q5_1_DIR`. The guarded trial restored and verified this exact runtime before cutover. On Sigma, the checked rollback command is `~/workspace/tmp/llama-cpp/runs/gemma4-q5-fileback-9878b561a/deploy.sh rollback`. Run it only when the serving slot is idle.
