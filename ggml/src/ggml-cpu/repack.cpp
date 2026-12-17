@@ -17,6 +17,19 @@
 #include <cstdio>  // for GGML_ASSERT
 #include <cstdlib>
 
+#if defined(__linux__) && defined(__AVX2__) && defined(__AVXVNNI__) && defined(__F16C__) && defined(__FMA__)
+#include <cerrno>
+#include <memory>
+#include <system_error>
+#include <vector>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/vfs.h>
+#include <linux/magic.h>
+#include <unistd.h>
+#define GGML_Q5_1_FILE_REPACK
+#endif
+
 #include "repack.h"
 
 #if defined(__GNUC__)
@@ -4984,10 +4997,14 @@ class q5_1_routed_traits final : public tensor_traits_base {
     int repack(ggml_tensor * t, const void * data, size_t size) override {
         GGML_ASSERT(t->type == GGML_TYPE_Q5_1 && ggml_is_contiguous(t));
         GGML_ASSERT(t->ne[1] % 8 == 0 && size == ggml_nbytes(t));
-        const auto * src = static_cast<const block_q5_1 *>(data);
-        auto * dst = static_cast<block_q5_1x8 *>(t->data);
-        const int64_t blocks = t->ne[0] / QK5_1;
-        for (int64_t row = 0; row < ggml_nrows(t); row += 8) {
+        pack(static_cast<block_q5_1x8 *>(t->data), static_cast<const block_q5_1 *>(data),
+             ggml_nrows(t), t->ne[0] / QK5_1);
+        return 0;
+    }
+
+public:
+    static void pack(block_q5_1x8 * dst, const block_q5_1 * src, int64_t nrows, int64_t blocks) {
+        for (int64_t row = 0; row < nrows; row += 8) {
             for (int64_t b = 0; b < blocks; ++b, ++dst) {
                 for (int i = 0; i < 8; ++i) {
                     const auto & in = src[(row+i)*blocks + b];
@@ -5001,9 +5018,15 @@ class q5_1_routed_traits final : public tensor_traits_base {
                 }
             }
         }
-        return 0;
     }
 };
+
+static bool is_q5_1_routed(const ggml_tensor * t) {
+    return t->type == GGML_TYPE_Q5_1 && t->ne[0] == 704 && t->ne[1] == 2816 &&
+           t->ne[2] == 128 && t->ne[3] == 1 && ggml_is_contiguous(t);
+}
+
+static q5_1_routed_traits q5_1_traits;
 #endif
 
 }  // namespace ggml::cpu::repack
@@ -5019,10 +5042,8 @@ static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(cons
         const char * env = std::getenv("GGML_CPU_REPACK_Q5_1_ROUTED");
         return env && std::strcmp(env, "1") == 0;
     }();
-    static const ggml::cpu::repack::q5_1_routed_traits q5_1_traits;
-    if (q5_1_routed && cur->type == GGML_TYPE_Q5_1 && cur->ne[0] == 704 &&
-            cur->ne[1] == 2816 && cur->ne[2] == 128 && cur->ne[3] == 1) {
-        return &q5_1_traits;
+    if (q5_1_routed && !ggml_backend_cpu_q5_1_file_buffer_type() && ggml::cpu::repack::is_q5_1_routed(cur)) {
+        return &ggml::cpu::repack::q5_1_traits;
     }
 #endif
 
@@ -5362,4 +5383,140 @@ ggml_backend_buffer_type_t ggml_backend_cpu_repack_buffer_type(void) {
     };
 
     return &ggml_backend_cpu_buffer_type_repack;
+}
+
+#ifdef GGML_Q5_1_FILE_REPACK
+namespace ggml::cpu::repack {
+struct q5_file {
+    int fd = -1;
+    void * map = MAP_FAILED;
+    size_t size = 0;
+
+    ~q5_file() {
+        if (map != MAP_FAILED) {
+            munmap(map, size);
+        }
+        if (fd >= 0) {
+            close(fd);
+        }
+    }
+};
+
+static const char * q5_file_directory() {
+    static const char * const dir = std::getenv("GGML_CPU_REPACK_Q5_1_DIR");
+    return dir;
+}
+
+static void q5_file_set(ggml_backend_buffer_t buffer, ggml_tensor * t, const void * data, size_t offset, size_t size) {
+    GGML_ASSERT(offset == 0 && size == ggml_nbytes(t) && is_q5_1_routed(t));
+    const auto & file = *static_cast<const q5_file *>(buffer->context);
+    const size_t base = static_cast<const char *>(t->data) - static_cast<const char *>(file.map);
+    const size_t bank_stride = t->nb[2];
+    const auto * src = static_cast<const char *>(data);
+    std::vector<block_q5_1x8> packed(bank_stride / sizeof(block_q5_1x8));
+    for (size_t bank = 0; bank < size; bank += bank_stride) {
+        q5_1_routed_traits::pack(packed.data(), reinterpret_cast<const block_q5_1 *>(src + bank), t->ne[1], t->ne[0] / QK5_1);
+        const auto * bytes = reinterpret_cast<const char *>(packed.data());
+        for (size_t off = 0; off < bank_stride;) {
+            const ssize_t n = pwrite(file.fd, bytes + off, bank_stride - off, base + bank + off);
+            if (n < 0 && errno == EINTR) {
+                continue;
+            }
+            if (n <= 0) {
+                throw std::system_error(n < 0 ? errno : EIO, std::generic_category(), "write packed Q5_1 weights");
+            }
+            off += n;
+        }
+    }
+    // Do not accumulate dirty pages across multiple expert tensors. The
+    // serving path can reclaim these clean pages without swap or repacking.
+    int rc;
+    do {
+        rc = fdatasync(file.fd);
+    } while (rc < 0 && errno == EINTR);
+    if (rc < 0) {
+        throw std::system_error(errno, std::generic_category(), "sync packed Q5_1 weights");
+    }
+}
+
+static ggml_backend_buffer_t q5_file_alloc(ggml_backend_buffer_type_t buft, size_t size) {
+    auto file = std::make_unique<q5_file>();
+    const auto fail = [](int code) -> ggml_backend_buffer_t {
+        GGML_LOG_ERROR("%s: Q5_1 file buffer unavailable: %s\n", __func__, std::strerror(code));
+        return nullptr;
+    };
+    // Private inode: no filenames, stale cache, or cleanup race. O_EXCL
+    // prevents another process from linking the temporary inode into place.
+    file->fd = open(q5_file_directory(), O_TMPFILE | O_EXCL | O_RDWR | O_CLOEXEC, 0600);
+    if (file->fd < 0) {
+        return fail(errno);
+    }
+    struct statfs fs;
+    if (fstatfs(file->fd, &fs) != 0) {
+        return fail(errno);
+    }
+    if (fs.f_type == TMPFS_MAGIC || fs.f_type == RAMFS_MAGIC) {
+        return fail(EINVAL);
+    }
+    const int rc = posix_fallocate(file->fd, 0, size);
+    if (rc != 0) {
+        return fail(rc);
+    }
+    file->map = mmap(nullptr, size, PROT_READ, MAP_SHARED, file->fd, 0);
+    if (file->map == MAP_FAILED) {
+        return fail(errno);
+    }
+    file->size = size;
+    ggml_backend_buffer_i iface = {};
+    iface.free_buffer = [](ggml_backend_buffer_t buf) { delete static_cast<q5_file *>(buf->context); };
+    iface.get_base = [](ggml_backend_buffer_t buf) { return static_cast<q5_file *>(buf->context)->map; };
+    iface.init_tensor = [](ggml_backend_buffer_t, ggml_tensor * t) {
+        if (!is_q5_1_routed(t)) {
+            return GGML_STATUS_FAILED;
+        }
+        t->extra = &q5_1_traits;
+        return GGML_STATUS_SUCCESS;
+    };
+    iface.set_tensor = q5_file_set;
+    auto * buffer = ggml_backend_buffer_init(buft, iface, file.get(), size);
+    file.release();
+    return buffer;
+}
+
+class q5_file_extra final : public ggml::cpu::extra_buffer_type {
+    bool supports_op(ggml_backend_dev_t, const ggml_tensor * op) override {
+        return op->op == GGML_OP_MUL_MAT_ID && op->src[0]->buffer &&
+               op->src[0]->buffer->buft == ggml_backend_cpu_q5_1_file_buffer_type() &&
+               is_q5_1_routed(op->src[0]) && op->src[1]->type == GGML_TYPE_F32 &&
+               (!op->src[1]->buffer || ggml_backend_buffer_is_host(op->src[1]->buffer));
+    }
+
+    ggml::cpu::tensor_traits * get_tensor_traits(const ggml_tensor * op) override {
+        if (supports_op(nullptr, op)) {
+            return static_cast<ggml::cpu::tensor_traits *>(op->src[0]->extra);
+        }
+        return nullptr;
+    }
+};
+} // namespace ggml::cpu::repack
+#endif
+
+ggml_backend_buffer_type_t ggml_backend_cpu_q5_1_file_buffer_type(void) {
+#ifdef GGML_Q5_1_FILE_REPACK
+    const char * dir = ggml::cpu::repack::q5_file_directory();
+    if (dir && *dir) {
+        static ggml::cpu::repack::q5_file_extra extra;
+        static ggml_backend_buffer_type buft = [] {
+            ggml_backend_buffer_type t = {};
+            t.iface.get_name = [](ggml_backend_buffer_type_t) { return "CPU_Q5_1_FILE"; };
+            t.iface.alloc_buffer = ggml::cpu::repack::q5_file_alloc;
+            t.iface.get_alignment = ggml_backend_cpu_repack_buffer_type_get_alignment;
+            t.device = ggml_backend_reg_dev_get(ggml_backend_cpu_reg(), 0);
+            t.context = &extra;
+            return t;
+        }();
+        return &buft;
+    }
+#endif
+    return nullptr;
 }

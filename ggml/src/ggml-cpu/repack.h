@@ -9,6 +9,7 @@
 // GGML internal header
 
 ggml_backend_buffer_type_t ggml_backend_cpu_repack_buffer_type(void);
+ggml_backend_buffer_type_t ggml_backend_cpu_q5_1_file_buffer_type(void);
 
 // Each group stores four consecutive low nibbles (and their four paired
 // high nibbles) per output row, followed by that group's eight high-bit masks.
