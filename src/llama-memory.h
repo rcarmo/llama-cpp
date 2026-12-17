@@ -33,6 +33,9 @@ struct llama_memory_init {
     llama_memory_alloc_cb alloc;
 };
 
+// Allocate zero-filled CPU storage without faulting in untouched pages, if supported.
+ggml_backend_buffer_t llama_memory_alloc_cpu_demand_zero(size_t size);
+
 // Allocate once, before any graph can write state. Deferred contexts own headers only.
 ggml_backend_buffer_t llama_memory_alloc(ggml_context * ctx, ggml_backend_buffer_type_t buft, const llama_memory_init & init);
 

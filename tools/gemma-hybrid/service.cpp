@@ -3,6 +3,7 @@
 #include "common.h"
 #include "ggml-backend.h"
 #include "llama.h"
+#include "src/llama-ext.h"
 #include "sampling.h"
 #include "server-http.h"
 #include "session-policy.h"
@@ -437,8 +438,10 @@ private:
         return params;
     }
 
-    context_ptr make_context(llama_model * model, llama_context_params params, std::unique_ptr<common_threadpools> & threadpools) const {
-        context_ptr context(llama_init_from_model(model, params), llama_free);
+    context_ptr make_context(llama_model * model, llama_context_params params,
+            std::unique_ptr<common_threadpools> & threadpools, bool restore = false) const {
+        context_ptr context(restore ? llama_init_gemma4_snapshot_context(model, params) :
+                llama_init_from_model(model, params), llama_free);
         if (!context) {
             throw std::runtime_error("context creation failed");
         }
@@ -554,7 +557,7 @@ private:
         if (reused == prompt.size() && reused > 0) --reused;
         if (reused == 0 || reused < snap.stable) return 0;
         try {
-            target_ctx = make_context(cpu_target.get(), context_params(false), target_threadpools);
+            target_ctx = make_context(cpu_target.get(), context_params(false), target_threadpools, true);
             const auto memory = llama_get_memory(target_ctx.get());
             if (llama_state_seq_set_data(target_ctx.get(), snap.state.data(), snap.state.size(), 0) == snap.state.size() &&
                 llama_memory_seq_pos_min(memory, 0) == 0 &&

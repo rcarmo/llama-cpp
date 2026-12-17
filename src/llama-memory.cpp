@@ -2,13 +2,48 @@
 #include "llama-impl.h"
 #include "ggml-alloc.h"
 #include <stdexcept>
+#include <cstring>
+
+#ifdef __linux__
+#include "../ggml/src/ggml-backend-impl.h"
+#include <sys/mman.h>
+#endif
+
+ggml_backend_buffer_t llama_memory_alloc_cpu_demand_zero(size_t size) {
+#ifdef __linux__
+    if (size == 0) return nullptr;
+    void * ptr = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (ptr == MAP_FAILED) return nullptr;
+    ggml_backend_buffer_t buffer;
+    try {
+        buffer = ggml_backend_cpu_buffer_from_ptr(ptr, size);
+    } catch (...) {
+        munmap(ptr, size);
+        return nullptr;
+    }
+    // Use the ordinary CPU buffer type for scheduler compatibility, but own the mapping.
+    buffer->buft = ggml_backend_cpu_buffer_type();
+    buffer->iface.free_buffer = [](ggml_backend_buffer_t buf) {
+        munmap(buf->context, buf->size);
+    };
+    buffer->iface.clear = [](ggml_backend_buffer_t buf, uint8_t value) {
+        if (value != 0 || madvise(buf->context, buf->size, MADV_DONTNEED) != 0) {
+            memset(buf->context, value, buf->size);
+        }
+    };
+    return buffer;
+#else
+    (void) size;
+    return nullptr;
+#endif
+}
 
 ggml_backend_buffer_t llama_memory_alloc(ggml_context * ctx, ggml_backend_buffer_type_t buft, const llama_memory_init & init) {
     if (init.deferred) {
         return nullptr;
     }
-    // A non-strict allocator is a preference for device buffers, not a requirement.
-    if (!init.strict && (!init.alloc || ggml_backend_buft_is_host(buft))) {
+    // A non-strict allocator may decline any buffer type.
+    if (!init.strict && !init.alloc) {
         return ggml_backend_alloc_ctx_tensors_from_buft(ctx, buft);
     }
     const size_t size = ggml_backend_alloc_ctx_tensors_from_buft_size(ctx, buft);

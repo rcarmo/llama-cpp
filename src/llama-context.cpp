@@ -163,7 +163,8 @@ static const llm_fused_op_probe llm_fused_op_top_k_mask_probe = {
 
 llama_context::llama_context(
         const llama_model & model,
-              llama_context_params params) :
+              llama_context_params params,
+              bool demand_zero_kv) :
     model(model),
     cvec(std::make_unique<llama_adapter_cvec>()),
     loras(std::make_unique<llama_adapter_loras>()),
@@ -598,7 +599,15 @@ llama_context::llama_context(
             }
             return nullptr;
         };
-        if (kv_handoff_strict || direct_shared_kv) params_mem.init.alloc = alloc_shared;
+        if (demand_zero_kv) {
+            params_mem.init.alloc = [](ggml_backend_buffer_type_t buft, size_t size) -> ggml_backend_buffer_t {
+                return buft == ggml_backend_cpu_buffer_type() ? llama_memory_alloc_cpu_demand_zero(size) : nullptr;
+            };
+        } else if (kv_handoff_strict || direct_shared_kv) {
+            params_mem.init.alloc = [&](ggml_backend_buffer_type_t buft, size_t size) -> ggml_backend_buffer_t {
+                return !kv_handoff_strict && ggml_backend_buft_is_host(buft) ? nullptr : alloc_shared(buft, size);
+            };
+        }
         memory.reset(model.create_memory(params_mem, cparams));
         if (memory && params.kv_cpu_shared && !kv_handoff_strict && !direct_shared_kv) {
             memory->init_cpu_shared(alloc_shared);
@@ -4720,9 +4729,10 @@ llama_context_params llama_context_default_params() {
     return result;
 }
 
-llama_context * llama_init_from_model(
+static llama_context * llama_init_from_model_impl(
                  llama_model * model,
-        llama_context_params   params) {
+        llama_context_params   params,
+                        bool   demand_zero_kv) {
     if (!model) {
         LLAMA_LOG_ERROR("%s: model cannot be NULL\n", __func__);
         return nullptr;
@@ -4849,7 +4859,7 @@ llama_context * llama_init_from_model(
     }
 
     try {
-        auto * ctx = new llama_context(*model, params);
+        auto * ctx = new llama_context(*model, params, demand_zero_kv);
         const auto & cparams = ctx->get_cparams();
 
         if (cparams.rope_scaling_type == LLAMA_ROPE_SCALING_TYPE_YARN && cparams.rope_freq_scale != model->hparams.rope_freq_scale_train) {
@@ -4864,6 +4874,20 @@ llama_context * llama_init_from_model(
     }
 
     return nullptr;
+}
+
+llama_context * llama_init_from_model(llama_model * model, llama_context_params params) {
+    return llama_init_from_model_impl(model, params, false);
+}
+
+llama_context * llama_init_gemma4_snapshot_context(llama_model * model, llama_context_params params) {
+    if (!model || model->arch != LLM_ARCH_GEMMA4 || model->n_gpu_layers() != 0 ||
+            params.ctx_type != LLAMA_CONTEXT_TYPE_DEFAULT || params.ctx_other || params.n_seq_max != 1 ||
+            params.offload_kqv || params.op_offload || params.kv_cpu_shared || params.kv_handoff_strict ||
+            params.kv_handoff_destination || params.type_k != GGML_TYPE_F16 || params.type_v != GGML_TYPE_F16) {
+        return nullptr;
+    }
+    return llama_init_from_model_impl(model, params, true);
 }
 
 void llama_free(llama_context * ctx) {
