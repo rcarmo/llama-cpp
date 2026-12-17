@@ -154,7 +154,7 @@ The candidate lost two cold pairs and all three warm pairs. Sigma kept the exist
 
 ## Conversation snapshot qualification, 17 December
 
-The production split reuses the active conversation only. A 611-token append reused 589 tokens in 2.59 s. After another conversation took the slot, the original request reused zero tokens and took 16.31 s. Repeating an identical prefix with a different conversation ID also reused zero tokens.
+The six-layer direct-UMA control reused the active conversation only. A 611-token append reused 589 tokens in 2.59 s. After another conversation took the slot, the original request reused zero tokens and took 16.31 s. Repeating an identical prefix with a different conversation ID also reused zero tokens.
 
 The isolated candidate (`865c765e6`) reused the split session and sequence-state APIs. It saved completed, explicitly opted-in conversations after at least two turns, with three entries at most, a 160 MiB aggregate budget and no disk persistence. Restore required the same explicit ID, an exact rendered-token match through the saved stable prefix and a rewind within the verified sliding-window state. Reset, opt-out, edited-prefix fallback, byte-budget eviction, tool calls and SSE cancellation/recovery passed. All paired and held-out runs had zero swap, `max` or OOM events.
 
@@ -168,7 +168,25 @@ Three fresh-process pairs alternated A/B, B/A, A/B. Each arm ran a first request
 
 All snapshot returns reused 610 of 611 tokens and restored 138,112,128 bytes in 1.45–1.50 s, including CPU context creation. In-slot append reused 589 tokens in both arms: 2.956–3.974 s on direct UMA and 2.643–3.709 s with snapshots. The candidate peaked at 27.36 GiB across the paired runs. Save overhead was included in HTTP wall time but was not measured separately. Both post-switch cold misses slowed in every pair, with combined regressions of 4.98–31.63%. The experiment did not isolate the cause. Sigma kept direct UMA without snapshots. The next cache trial should measure save cost separately and reduce the cold-miss regression before repeating qualification.
 
+## Production snapshot and tile profile, 17 December
+
+Sigma runs `fdca4816c` with three resident Vulkan layers, a 128-token microbatch, `GGML_VK_GEMMA_MMQ_TILE_32=1` and `--conversation-cache-mib 160`. Six resident layers hit the 28 GiB cgroup cap in the combined canary (73,699 `max` events); that run was stopped and direct UMA restored. At three layers, the 587/64 trace confirmed 145 MXFP4 and 145 Q5_1 dispatches at 32×32. The one 131,072-token slot, CPU repack, F16 K/V and zero-copy handoff are unchanged.
+
+Three fresh-process pairs compared the deployed six-layer direct-UMA control with the three-layer stack, in A/B, B/A, A/B order. The five-request wall includes the first request, warm append, two cold misses and the return to the original conversation. The tool continuation is a separate control.
+
+| Pair | Five requests A → B | Hot append A → B | Tool continuation A → B | Return to A A → B |
+|---|---:|---:|---:|---:|
+| 1 | 82.336 → 60.806 s | 3.795 → 2.590 s | 5.370 → 4.823 s | 19.908 → 1.926 s |
+| 2 | 75.042 → 64.789 s | 3.409 → 2.895 s | 4.631 → 4.252 s | 15.225 → 2.152 s |
+| 3 | 82.126 → 63.345 s | 3.413 → 3.019 s | 4.604 → 4.546 s | 16.554 → 1.922 s |
+
+Median paired wall reductions were 22.87% over five requests, 15.09% for hot append and 8.18% for tool continuation. Cold misses were mixed. This compares the full profiles; it does not isolate a tiling speedup. The stack peaked at 26.58 GiB across the pairs. The held-out checks covered reset, opt-out, changed-prefix fallback and byte-budget eviction. Qualification and live checks recorded zero cgroup swap, `max` or OOM events.
+
+The LAN smoke verified tools, cancellation/recovery and the embedded UI. A live return reused 610 of 611 tokens in 1.938 s over HTTP, including a 1.498 s restore of 138,112,128 bytes. Clients opt in with `cache_prompt: true` and a stable `X-Conversation-Id`. Populated near-128K prompts remain unqualified.
+
 ## Rollback
+
+To roll back the cache and tile together, relaunch the same split unit with the executable and libraries in `split-67977225d/bin`, set `--gpu-layers 6`, remove `--conversation-cache-mib 160` and omit `GGML_VK_GEMMA_MMQ_TILE_32`. Keep the 28 GiB cap and zero-swap limit. This profile was restored and verified before cutover.
 
 The first split runtime remains installed. It was restored after the isolation windows and verified on port 11434. To undo just the UMA change, stop the split unit and relaunch with the same arguments and limits using `split-a5878366d5f0/bin` for both the executable and `LD_LIBRARY_PATH`.
 
