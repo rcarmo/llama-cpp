@@ -22,6 +22,24 @@ int main() {
     json first = {{"messages", json::array({message("user", "one")})}};
     gemma_hybrid::normalize_request(first);
     CHECK(first.at("tools") == json::array());
+    gemma_hybrid::reject_prompt_only_request(first);
+    for (const char * key : {"n_predict", "max_tokens"}) {
+        for (const auto & value : {json(-1), json(12), json(nullptr)}) {
+            auto request = first;
+            request[key] = value;
+            gemma_hybrid::reject_prompt_only_request(request);
+        }
+        auto request = first;
+        request[key] = 0;
+        bool rejected = false;
+        try {
+            gemma_hybrid::reject_prompt_only_request(request);
+        } catch (const std::invalid_argument &) {
+            rejected = true;
+        }
+        CHECK(rejected);
+    }
+
     CHECK(gemma_hybrid::output_budget(first, 2048) == 2048);
     first["max_tokens"] = 512;
     CHECK(gemma_hybrid::output_budget(first, 2048) == 512);

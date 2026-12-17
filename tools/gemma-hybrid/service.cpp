@@ -954,7 +954,7 @@ private:
             {"model", cfg.alias}, {"system_fingerprint", llama_build_info()},
             {"choices", json::array({{{"index", 0}, {"message", assistant_message}, {"finish_reason", finish_reason}}})},
             {"usage", {{"prompt_tokens", prompt.size()}, {"completion_tokens", generated.size()}, {"total_tokens", prompt.size() + generated.size()}, {"prompt_tokens_details", {{"cached_tokens", reused}}}}},
-            {"timings", {{"prompt_n", prompt.size() - reused}, {"prompt_ms", prefill_s * 1000.0}, {"predicted_n", generated.size()}, {"predicted_ms", generated.size() > 1 && decode_tps > 0 ? generated.size() * 1000.0 / decode_tps : 0}}},
+            {"timings", {{"cache_n", reused}, {"prompt_n", prompt.size() - reused}, {"prompt_ms", prefill_s * 1000.0}, {"predicted_n", generated.size()}, {"predicted_ms", generated.size() > 1 && decode_tps > 0 ? generated.size() * 1000.0 / decode_tps : 0}}},
             {"zero_copy", telemetry},
         };
     }
@@ -1132,14 +1132,15 @@ int main(int argc, char ** argv) {
         });
         std::atomic<int32_t> outstanding{0};
         auto completion = safe_handler([&](const server_http_req & request) {
+            if (request.body.size() > 16 * 1024 * 1024) throw std::invalid_argument("request body exceeds 16 MiB");
+            json body = json::parse(request.body);
+            gemma_hybrid::reject_prompt_only_request(body);
             const int32_t queued = outstanding.fetch_add(1);
             if (queued >= 8) {
                 outstanding.fetch_sub(1);
                 throw std::invalid_argument("too many outstanding requests");
             }
             try {
-                if (request.body.size() > 16 * 1024 * 1024) throw std::invalid_argument("request body exceeds 16 MiB");
-                json body = json::parse(request.body);
                 const bool stream = body.value("stream", false);
                 const std::string conversation = gemma_hybrid::header_value(request.headers, "X-Conversation-Id");
                 if (stream) {

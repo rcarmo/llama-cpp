@@ -214,6 +214,15 @@ inline std::vector<llama_logit_bias> eog_biases(const llama_vocab * vocab) {
     return result;
 }
 
+inline void reject_prompt_only_request(const json & request) {
+    for (const char * key : {"n_predict", "max_tokens"}) {
+        const auto it = request.find(key);
+        if (it != request.end() && it->is_number() && *it == 0) {
+            throw std::invalid_argument("prompt-only prefill is not supported by this server");
+        }
+    }
+}
+
 inline int32_t output_budget(const json & request, int32_t configured_max) {
     const int32_t requested = request.value("max_tokens", configured_max);
     if (requested == -1) {
