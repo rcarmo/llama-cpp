@@ -132,7 +132,11 @@ Aggregate throughput in this confirmation rose from 18.60 to 21.16 overall tok/s
 
 The deployed runtime passed the tool round trip, 72-token reuse, SSE cancellation/recovery and UI smoke. The fixed cold live request took 26.579 s (24.49 overall tok/s), with 4,288,675,840 logical K/V bytes shared, zero copied, and 26.82 GiB peak with zero limit events, swap and OOM. The earlier CPU comparison and this live sample used different runs; do not multiply their gains. Populated near-128K prompts remain unqualified.
 
-The next fusion target is the Q5_1 down projection's separate per-expert F32 scale dispatch. Measure that dispatch separately, then test moving the multiplication to the batched matmul's output stores if it is material. Keep the existing accumulation precision, scale order and skipped-expert behaviour, and measure even small repeatable changes against the direct-UMA baseline before stacking them.
+### Q5_1 scale dispatch screen, 17 December
+
+On Iris Xe, GPU timestamps immediately before and after the separate per-expert F32 scale dispatch measured 90.79 ms across all 145 calls in the fixed 587/64 request. The 116 full microbatch calls (`2816 x 8 x 128`) took 79.29 ms total; the 29 tail calls (`2816 x 8 x 75`) took 11.50 ms. The timestamps exclude the preceding barrier and do not measure host submission overhead. The trial used the direct-UMA baseline, shared 4,288,675,840 K/V bytes without copying, and recorded no memory-limit events, swap or OOM.
+
+The measured dispatch time was 0.34% of the earlier uninstrumented 26.58 s live request. Even removing all of that GPU time would save only about 91 ms on this workload, before paying for the multiply inside the matmul. The screen did not justify adding a shader variant or changing the pipeline interface. No fusion candidate reached parity or paired HTTP testing, and no new library was deployed. Revisit this decision if longer prefill shows a larger share, or if a routed matmul change can absorb the scale without a separate variant.
 
 ## Rollback
 
