@@ -184,7 +184,17 @@ Median paired wall reductions were 22.87% over five requests, 15.09% for hot app
 
 The LAN smoke verified tools, cancellation/recovery and the embedded UI. A live return reused 610 of 611 tokens in 1.938 s over HTTP, including a 1.498 s restore of 138,112,128 bytes. That release required `cache_prompt: true`. Build `5a56ac233` enables snapshots by default for eligible requests with a stable `X-Conversation-Id` when the server has a nonzero cache budget. `cache_prompt: false` retains the bypass and invalidation behaviour. Requests without an ID do not use snapshots. In the LAN default-policy check, an identified request with no `cache_prompt` field reused 139 of 140 tokens in 1.880 s. Another ID, explicit opt-out and an anonymous return used no snapshot. Populated near-128K prompts remain unqualified.
 
+### Demand-zero K/V restore
+
+Build `77abf824b` uses demand-zero CPU K/V pages for Gemma4 snapshot restores on Linux. Untouched padding still reads as zero. The normal allocator remains the fallback. The cold Vulkan prefill, handoff, cache policy and 128K slot are unchanged.
+
+Three alternating fresh-process pairs reused 139 of 140 prompt tokens and restored the same 31,993,944 bytes. Full HTTP snapshot-hit times were 1.937 → 0.490 s, 1.921 → 0.527 s and 1.856 → 0.492 s (73.5% median paired reduction). Restore itself fell from 1.43–1.50 s to 61–63 ms. Total time for the four-request workflow fell by 9.26% median; one pair was slower by 7.77% due to variation outside the hit. These results do not establish a cold-prefill or decode gain.
+
+The live test took 0.499 s and reused 139 tokens without a `cache_prompt` field. Held-out reset, bypass, changed-prefix fallback, byte-budget eviction, tools and SSE recovery passed. The trials and cutover recorded zero cgroup swap, `max` or OOM events.
+
 ## Rollback
+
+To roll back demand-zero restore only, use `split-5a56ac233/bin` for both executable and libraries with the same three-layer flags, 160 MiB snapshot budget and 32×32 tile setting.
 
 To roll back the cache and tile together, relaunch the same split unit with the executable and libraries in `split-67977225d/bin`, set `--gpu-layers 6`, remove `--conversation-cache-mib 160` and omit `GGML_VK_GEMMA_MMQ_TILE_32`. Keep the 28 GiB cap and zero-swap limit. This profile was restored and verified before cutover.
 
