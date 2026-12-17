@@ -138,6 +138,36 @@ On Iris Xe, GPU timestamps immediately before and after the separate per-expert 
 
 The measured dispatch time was 0.34% of the earlier uninstrumented 26.58 s live request. Even removing all of that GPU time would save only about 91 ms on this workload, before paying for the multiply inside the matmul. The screen did not justify adding a shader variant or changing the pipeline interface. No fusion candidate reached parity or paired HTTP testing, and no new library was deployed. Revisit this decision if longer prefill shows a larger share, or if a routed matmul change can absorb the scale without a separate variant.
 
+### Routed 32×32 tile screen, 17 December
+
+Two instrumented 587/64 requests averaged 5.077 s of GPU timestamp time in routed MXFP4 and Q5_1 matmul dispatches and 0.109 s in row-map, Q8_1 activation conversion and expert scale combined. The baseline used 64×64 integer-dot MMQ for batches 128 and 75. These sums measure dispatches, not HTTP wall time.
+
+The Iris Xe 32×32 candidate (`8a6894f1c`) matched all 12 replay cases exactly using layer-25 weight banks and uniform, skewed and strided expert IDs, including skipped rows. Median paired weighted graph time fell 34.95%. The first HTTP window hit the cgroup memory cap during candidate smoke (18,939 `max` events). A clean repeat confirmed the 32×32 dispatch and produced the following elapsed times:
+
+| Pair | Cold direct UMA | Cold 32×32 | Tool continuation direct UMA | Tool continuation 32×32 |
+|---|---:|---:|---:|---:|
+| 1 | 30.665 s | 30.790 s | 4.231 s | 4.727 s |
+| 2 | 29.641 s | 29.950 s | 4.600 s | 4.625 s |
+| 3 | 30.294 s | 28.121 s | 4.499 s | 4.687 s |
+
+The candidate lost two cold pairs and all three warm pairs. Sigma kept the existing direct-UMA build and its 64×64 tile.
+
+## Conversation snapshot qualification, 17 December
+
+The production split reuses the active conversation only. A 611-token append reused 589 tokens in 2.59 s. After another conversation took the slot, the original request reused zero tokens and took 16.31 s. Repeating an identical prefix with a different conversation ID also reused zero tokens.
+
+The isolated candidate (`865c765e6`) reused the split session and sequence-state APIs. It saved completed, explicitly opted-in conversations after at least two turns, with three entries at most, a 160 MiB aggregate budget and no disk persistence. Restore required the same explicit ID, an exact rendered-token match through the saved stable prefix and a rewind within the verified sliding-window state. Reset, opt-out, edited-prefix fallback, byte-budget eviction, tool calls and SSE cancellation/recovery passed. All paired and held-out runs had zero swap, `max` or OOM events.
+
+Three fresh-process pairs alternated A/B, B/A, A/B. Each arm ran a first request, an in-slot append, an identical prefix under a new ID, a different prefix under another ID and a return to the original ID. All 30 requests completed without retries. The table sums full HTTP wall times; the two post-switch misses exclude the initial request and the return to A.
+
+| Pair | Five requests direct UMA | Five requests snapshots | Wall reduction | Two post-switch misses direct UMA → snapshots | Return to A direct UMA → snapshots |
+|---|---:|---:|---:|---:|---:|
+| 1 | 80.425 s | 66.488 s | 17.33% | 34.394 → 36.108 s | 17.790 → 1.965 s |
+| 2 | 77.742 s | 67.506 s | 13.17% | 34.836 → 39.789 s | 15.885 → 1.965 s |
+| 3 | 74.528 s | 68.928 s | 7.51% | 31.298 → 41.198 s | 15.439 → 1.949 s |
+
+All snapshot returns reused 610 of 611 tokens and restored 138,112,128 bytes in 1.45–1.50 s, including CPU context creation. In-slot append reused 589 tokens in both arms: 2.956–3.974 s on direct UMA and 2.643–3.709 s with snapshots. The candidate peaked at 27.36 GiB across the paired runs. Save overhead was included in HTTP wall time but was not measured separately. Both post-switch cold misses slowed in every pair, with combined regressions of 4.98–31.63%. The experiment did not isolate the cause. Sigma kept direct UMA without snapshots. The next cache trial should measure save cost separately and reduce the cold-miss regression before repeating qualification.
+
 ## Rollback
 
 The first split runtime remains installed. It was restored after the isolation windows and verified on port 11434. To undo just the UMA change, stop the split unit and relaunch with the same arguments and limits using `split-a5878366d5f0/bin` for both the executable and `LD_LIBRARY_PATH`.
