@@ -8909,6 +8909,22 @@ static void ggml_vk_mul_mat_id_q_f16(ggml_backend_vk_context * ctx, vk_context& 
     const bool aligned = !quantize_y && ne10 == kpad && ne01 > 8 && nei1 > 8;
 
     vk_pipeline pipeline = ggml_vk_guess_matmul_pipeline_map(ctx, *mmp_map, ne01, nei1, aligned, true);
+    const bool gemma_shape = n_as == 128 && nei0 == 8 && (nei1 == 75 || nei1 == 128) &&
+        ((src0->type == GGML_TYPE_MXFP4 && ne00 == 2816 && ne01 == 1408 && ne11 == 1) ||
+         (src0->type == GGML_TYPE_Q5_1 && ne00 == 704 && ne01 == 2816 && ne11 == 8));
+    if (gemma_shape && quantize_y && !qx_needs_dequant && ctx->device->vendor_id == VK_VENDOR_ID_INTEL &&
+        ctx->device->properties.deviceID == 0xa7a0) {
+        static const bool small = getenv("GGML_VK_GEMMA_MMQ_TILE_32") != nullptr;
+        static const bool trace = getenv("GGML_VK_TRACE_GEMMA_MMQ_TILE") != nullptr;
+        const auto & first = mmp_map->front().unaligned;
+        if (small && first->wg_denoms[0] == 32 && first->wg_denoms[1] == 32 &&
+            pipeline->wg_denoms[0] == 64 && pipeline->wg_denoms[1] == 64) {
+            pipeline = first;
+        }
+        if (trace) {
+            std::cerr << "GEMMA_MMQ_TILE " << pipeline->name << ' ' << pipeline->wg_denoms[0] << 'x' << pipeline->wg_denoms[1] << '\n';
+        }
+    }
 
     const uint32_t bn = pipeline->wg_denoms[1];
     const uint64_t max_tiles = ggml_vk_mul_mat_id_max_tiles(n_as, nei0 * nei1, bn);
