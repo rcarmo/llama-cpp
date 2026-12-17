@@ -208,7 +208,23 @@ Both measured arms used CPU8/`0xff`, the same three-layer Vulkan prefill, and 18
 
 Prior features reused: CPU_REPACK placement and the `MUL_MAT_ID` scale epilogue (layer-25 replay); split zero-copy handoff `63c3811e1`, direct UMA `67977225d`, and the three-layer tile stack `fdca4816c` (same runtime flags and 4,288,675,840 shared bytes with zero copies on the seed); default snapshots `5a56ac233` and demand-zero restore `77abf824b` (unchanged libraries, verified after rollback). An mmap-backed packed bank is a follow-up to test before another full-model trial; the all-bank anonymous allocation failed the memory gate.
 
+### File-backed Q5_1 expert-down packing
+
+Sigma deployed `3f7816f7e` on 17 December. The CPU model maps 5,263.50 MiB of packed Q5_1 weights read-only from a private unnamed file on Btrfs. Pages are synced as banks are packed so the OS can reclaim them without swap. The file lasts for the process lifetime; startup regenerates it and needs about 5.14 GiB of free disk space. Only `libggml-cpu.so.1.2.0` changed from `77abf824b`. The real-weight replay passed 30 comparisons, and the 128K memory canary peaked at 21.66 GiB. An initial canary ended before sending HTTP requests because its environment assertion was misquoted; the guard restored the baseline, and the corrected canary passed.
+
+Each fresh-process pair used CPU8/`0xff`, the same three-layer Vulkan prefill, and a 192-token warm continuation with 18 of 65 prompt tokens reused. All six continuations completed without retry.
+
+| Pair | Warm HTTP A → B | Warm throughput gain | Cold seed A → B |
+|---|---:|---:|---:|
+| 1 | 22.405 → 21.841 s | 2.58% | 10.180 → 19.092 s |
+| 2 | 23.037 → 21.623 s | 6.54% | 14.054 → 13.171 s |
+| 3 | 23.716 → 21.445 s | 10.59% | 8.869 → 14.059 s |
+
+Median paired throughput rose 6.54% on the warm workload. The cold seed was slower in two pairs and was measured separately. The held-out snapshot hit took 0.502 s. Cutover verified one 128K slot, UI, tool call and result reuse, SSE cancellation and recovery, and zero-copy handoff. The live snapshot hit reused 139/140 tokens in 0.532 s, including 66.9 ms to restore 31,993,944 bytes. Live cgroup peak was 26.32 GiB with zero swap, `max` or OOM events. A populated near-128K prompt was not part of this test.
+
 ## Rollback
+
+To roll back file-backed Q5_1 packing, use `split-77abf824b/bin` for both executable and libraries. Keep the three-layer flags, 160 MiB snapshot budget and 32×32 tile setting, and omit `GGML_CPU_REPACK_Q5_1_DIR`. The guarded trial restored and verified this exact runtime before cutover. On Sigma, the checked rollback command is `~/workspace/tmp/llama-cpp/runs/gemma4-q5-fileback-9878b561a/deploy.sh rollback`. Run it only when the serving slot is idle.
 
 To roll back demand-zero restore only, use `split-5a56ac233/bin` for both executable and libraries with the same three-layer flags, 160 MiB snapshot budget and 32×32 tile setting.
 
