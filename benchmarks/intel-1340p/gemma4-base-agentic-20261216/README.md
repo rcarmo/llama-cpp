@@ -170,7 +170,7 @@ All snapshot returns reused 610 of 611 tokens and restored 138,112,128 bytes in 
 
 ## Production snapshot and tile profile, 17 December
 
-Sigma runs `fdca4816c` with three resident Vulkan layers, a 128-token microbatch, `GGML_VK_GEMMA_MMQ_TILE_32=1` and `--conversation-cache-mib 160`. Six resident layers hit the 28 GiB cgroup cap in the combined canary (73,699 `max` events); that run was stopped and direct UMA restored. At three layers, the 587/64 trace confirmed 145 MXFP4 and 145 Q5_1 dispatches at 32×32. The one 131,072-token slot, CPU repack, F16 K/V and zero-copy handoff are unchanged.
+The production profile first deployed in `fdca4816c` uses three resident Vulkan layers, a 128-token microbatch, `GGML_VK_GEMMA_MMQ_TILE_32=1` and `--conversation-cache-mib 160`. Six resident layers hit the 28 GiB cgroup cap in the combined canary (73,699 `max` events); that run was stopped and direct UMA restored. At three layers, the 587/64 trace confirmed 145 MXFP4 and 145 Q5_1 dispatches at 32×32. The one 131,072-token slot, CPU repack, F16 K/V and zero-copy handoff are unchanged.
 
 Three fresh-process pairs compared the deployed six-layer direct-UMA control with the three-layer stack, in A/B, B/A, A/B order. The five-request wall includes the first request, warm append, two cold misses and the return to the original conversation. The tool continuation is a separate control.
 
@@ -182,7 +182,7 @@ Three fresh-process pairs compared the deployed six-layer direct-UMA control wit
 
 Median paired wall reductions were 22.87% over five requests, 15.09% for hot append and 8.18% for tool continuation. Cold misses were mixed. This compares the full profiles; it does not isolate a tiling speedup. The stack peaked at 26.58 GiB across the pairs. The held-out checks covered reset, opt-out, changed-prefix fallback and byte-budget eviction. Qualification and live checks recorded zero cgroup swap, `max` or OOM events.
 
-The LAN smoke verified tools, cancellation/recovery and the embedded UI. A live return reused 610 of 611 tokens in 1.938 s over HTTP, including a 1.498 s restore of 138,112,128 bytes. Clients opt in with `cache_prompt: true` and a stable `X-Conversation-Id`. Populated near-128K prompts remain unqualified.
+The LAN smoke verified tools, cancellation/recovery and the embedded UI. A live return reused 610 of 611 tokens in 1.938 s over HTTP, including a 1.498 s restore of 138,112,128 bytes. That release required `cache_prompt: true`. Build `5a56ac233` enables snapshots by default for eligible requests with a stable `X-Conversation-Id` when the server has a nonzero cache budget. `cache_prompt: false` retains the bypass and invalidation behaviour. Requests without an ID do not use snapshots. In the LAN default-policy check, an identified request with no `cache_prompt` field reused 139 of 140 tokens in 1.880 s. Another ID, explicit opt-out and an anonymous return used no snapshot. Populated near-128K prompts remain unqualified.
 
 ## Rollback
 
