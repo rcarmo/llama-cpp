@@ -141,6 +141,7 @@ struct config {
     int32_t draft_min = 1;
     int32_t max_output = 2048;
     int32_t gpu_layers = 999;
+    int32_t conversation_cache_mib = 0;
     std::string cpu_mask;
     std::string cpu_mask_batch;
     bool repack = true;
@@ -150,7 +151,7 @@ struct config {
 };
 
 static void usage(const char * name) {
-    std::fprintf(stderr, "usage: %s --model MODEL.gguf [--draft ASSISTANT.gguf] [--host HOST] [--port PORT] [--alias NAME] [--ctx-size N] [--batch-size N] [--ubatch-size N] [--threads N] [--threads-batch N] [--draft-max N] [--draft-min N] [--gpu-layers N] [--cpu-mask HEX] [--cpu-mask-batch HEX] [--repack 0|1] [--threadpools 0|1] [--model-sampling 0|1] [--max-output N] [--reasoning-effort none|low|medium|xhigh] [--release-gpu-after-handoff 0|1]\n", name);
+    std::fprintf(stderr, "usage: %s --model MODEL.gguf [--draft ASSISTANT.gguf] [--host HOST] [--port PORT] [--alias NAME] [--ctx-size N] [--batch-size N] [--ubatch-size N] [--threads N] [--threads-batch N] [--draft-max N] [--draft-min N] [--gpu-layers N] [--cpu-mask HEX] [--cpu-mask-batch HEX] [--repack 0|1] [--threadpools 0|1] [--model-sampling 0|1] [--max-output N] [--reasoning-effort none|low|medium|xhigh] [--release-gpu-after-handoff 0|1] [--conversation-cache-mib 0..512]\n", name);
 }
 
 static config parse_args(int argc, char ** argv) {
@@ -177,6 +178,7 @@ static config parse_args(int argc, char ** argv) {
         else if (key == "--threads") result.threads = std::stoi(value);
         else if (key == "--threads-batch") result.threads_batch = std::stoi(value);
         else if (key == "--gpu-layers") result.gpu_layers = std::stoi(value);
+        else if (key == "--conversation-cache-mib") result.conversation_cache_mib = std::stoi(value);
         else if (key == "--cpu-mask") result.cpu_mask = value;
         else if (key == "--cpu-mask-batch") result.cpu_mask_batch = value;
         else if (key == "--repack") {
@@ -200,6 +202,9 @@ static config parse_args(int argc, char ** argv) {
             result.release_gpu_after_handoff = parsed == 1;
         } else if (key == "--max-output") result.max_output = std::stoi(value);
         else throw std::invalid_argument("unknown option " + key);
+    }
+    if (result.conversation_cache_mib < 0 || result.conversation_cache_mib > 512) {
+        throw std::invalid_argument("invalid --conversation-cache-mib");
     }
     if (result.model_path.empty()) {
         throw std::invalid_argument("--model is required");
@@ -251,15 +256,24 @@ public:
         gemma_hybrid::normalize_request(request);
         gemma_hybrid::normalize_tool_choice(request);
         if (cancelled()) throw std::runtime_error("request cancelled");
+        const bool cache_allowed = cfg.conversation_cache_mib && gemma4_target && target_only() &&
+            !conversation.empty() && conversation.size() <= 256 && request.value("cache_prompt", false);
+        const auto previous = cfg.conversation_cache_mib ? owner_state.value() : std::string();
         const auto admission = owner_state.classify_and_update(conversation, committed, prior_tools, request, epoch, cancel_epoch);
-        if (admission.action == gemma_hybrid::request_action::start) {
-            reset_runtime();
-        } else {
-            gemma_hybrid::check_append(committed, prior_tools, request);
-        }
         try {
-            return run_turn(request, cancelled, callbacks, completion_id);
+            if (admission.action == gemma_hybrid::request_action::start) {
+                if (previous != conversation && !cancelled()) save_snapshot(previous);
+                reset_runtime();
+            } else {
+                gemma_hybrid::check_append(committed, prior_tools, request);
+            }
+            if (cfg.conversation_cache_mib && !cache_allowed) erase_snapshot(conversation);
+            auto result = run_turn(request, cancelled, callbacks, completion_id, cache_allowed ? conversation : std::string());
+            if (cancelled()) throw std::runtime_error("request cancelled");
+            snapshot_eligible = cache_allowed;
+            return result;
         } catch (...) {
+            if (cfg.conversation_cache_mib) erase_snapshot(conversation);
             reset_runtime();
             owner_state.clear();
             throw;
@@ -282,6 +296,7 @@ public:
         const auto token = owner_state.request_cancel(conversation, cancel_epoch);
         std::lock_guard<std::timed_mutex> lock(mutex);
         owner_state.require(token);
+        if (cfg.conversation_cache_mib) erase_snapshot(conversation);
         reset_runtime();
         owner_state.clear();
     }
@@ -341,6 +356,20 @@ private:
     json committed = json::array();
     json prior_tools = json::array();
     size_t stable_prefix = 0;
+    struct conversation_snapshot {
+        std::string id;
+        std::vector<uint8_t> state;
+        std::vector<llama_token> tokens;
+        size_t stable = 0;
+        int32_t round = 0;
+
+        size_t bytes() const {
+            return state.capacity() + tokens.capacity() * sizeof(llama_token) + id.capacity();
+        }
+    };
+    std::deque<conversation_snapshot> snapshots;
+    size_t snapshot_bytes = 0;
+    bool snapshot_eligible = false;
     int32_t round = 0;
     size_t handoffs = 0;
     size_t total_shared_bytes = 0;
@@ -474,6 +503,74 @@ private:
         gpu_model_resident.store(false);
     }
 
+    void erase_snapshot(const std::string & id) {
+        const auto it = std::find_if(snapshots.begin(), snapshots.end(), [&](const auto & item) { return item.id == id; });
+        if (it != snapshots.end()) {
+            snapshot_bytes -= it->bytes();
+            snapshots.erase(it);
+        }
+    }
+
+    void save_snapshot(const std::string & id) {
+        if (!snapshot_eligible || !target_ctx || round < 2 || id.empty() || !stable_prefix ||
+            stable_prefix > history.size() || history.size() > size_t(llama_model_n_swa(cpu_target.get()))) {
+            return;
+        }
+        const auto memory = llama_get_memory(target_ctx.get());
+        if (llama_memory_seq_pos_min(memory, 0) != 0 ||
+            llama_memory_seq_pos_max(memory, 0) + 1 != llama_pos(history.size())) {
+            return;
+        }
+        const size_t size = llama_state_seq_get_size(target_ctx.get(), 0);
+        const size_t cap = size_t(cfg.conversation_cache_mib) * 1024 * 1024;
+        const size_t required = size + history.size() * sizeof(llama_token) + id.size() + 1;
+        if (size == 0 || required > cap) return;
+        erase_snapshot(id);
+        while (!snapshots.empty() && (snapshots.size() >= 3 || required > cap - snapshot_bytes)) {
+            snapshot_bytes -= snapshots.front().bytes();
+            snapshots.pop_front();
+        }
+        try {
+            conversation_snapshot snap{id, std::vector<uint8_t>(size), history, stable_prefix, round};
+            if (snap.bytes() > cap - snapshot_bytes ||
+                llama_state_seq_get_data(target_ctx.get(), snap.state.data(), size, 0) != size) return;
+            snapshots.emplace_back(std::move(snap));
+            snapshot_bytes += snapshots.back().bytes();
+        } catch (const std::bad_alloc &) {
+            // Cache admission is best-effort; do not fail a request for a snapshot.
+        }
+    }
+
+    size_t restore_snapshot(const std::string & id, const std::vector<llama_token> & prompt) {
+        if (id.empty() || target_ctx) return 0;
+        const auto it = std::find_if(snapshots.begin(), snapshots.end(), [&](const auto & item) { return item.id == id; });
+        if (it == snapshots.end()) return 0;
+        snapshot_bytes -= it->bytes();
+        auto snap = std::move(*it);
+        snapshots.erase(it);
+        size_t reused = 0;
+        while (reused < snap.tokens.size() && reused < prompt.size() && snap.tokens[reused] == prompt[reused]) ++reused;
+        // Evaluate at least one token on the restored context to produce logits.
+        if (reused == prompt.size() && reused > 0) --reused;
+        if (reused == 0 || reused < snap.stable) return 0;
+        try {
+            target_ctx = make_context(cpu_target.get(), context_params(false), target_threadpools);
+            const auto memory = llama_get_memory(target_ctx.get());
+            if (llama_state_seq_set_data(target_ctx.get(), snap.state.data(), snap.state.size(), 0) == snap.state.size() &&
+                llama_memory_seq_pos_min(memory, 0) == 0 &&
+                llama_memory_seq_pos_max(memory, 0) + 1 == llama_pos(snap.tokens.size())) {
+                history = std::move(snap.tokens);
+                stable_prefix = snap.stable;
+                round = snap.round;
+                return snap.state.size();
+            }
+        } catch (const std::exception & err) {
+            std::fprintf(stderr, "conversation cache restore failed: %s\n", err.what());
+        }
+        reset_context(target_ctx, target_threadpools);
+        return 0;
+    }
+
     void reset_runtime() {
         speculative.reset();
         reset_context(draft_ctx, draft_threadpools);
@@ -485,6 +582,7 @@ private:
         committed = json::array();
         prior_tools = json::array();
         stable_prefix = 0;
+        snapshot_eligible = false;
         round = 0;
         route_state.reset();
     }
@@ -595,12 +693,9 @@ private:
             const json & request,
             const std::function<bool()> & should_stop,
             const stream_callbacks * callbacks,
-            const std::string & completion_id) {
+            const std::string & completion_id,
+            const std::string & cache_id) {
         const auto started = clock_type::now();
-        const bool cold = !target_ctx;
-        const bool cpu_tool_route = target_only() && !gemma4_target && !request.at("tools").empty();
-        const auto route = gemma_hybrid::select_inference_route(target_only(), cpu_tool_route, cold);
-        route_state.begin(route, cold);
         const common_chat_params chat = render_chat(request);
         const auto * vocab = llama_model_get_vocab(cpu_target.get());
         std::vector<llama_token> prompt = tokenize(vocab, chat.prompt.str());
@@ -610,6 +705,14 @@ private:
             throw std::invalid_argument("context or output budget exceeded");
         }
 
+        const auto restore_started = clock_type::now();
+        const size_t restored_bytes = restore_snapshot(cache_id, prompt);
+        const double restore_ms = restored_bytes ? elapsed_s(restore_started) * 1000 : 0;
+        if (should_stop()) throw std::runtime_error("request cancelled");
+        const bool cold = !target_ctx;
+        const bool cpu_tool_route = target_only() && !gemma4_target && !request.at("tools").empty();
+        const auto route = gemma_hybrid::select_inference_route(target_only(), cpu_tool_route, cold);
+        route_state.begin(route, cold);
         size_t reused = 0;
         while (reused < history.size() && reused < prompt.size() && history[reused] == prompt[reused]) ++reused;
         if (!cold && (reused == 0 || reused < stable_prefix)) {
@@ -839,6 +942,7 @@ private:
             {"route", gemma_hybrid::inference_route_name(route)}, {"cold", cold}, {"round", round},
             {"shared_bytes", transfer.shared_bytes}, {"copied_bytes", transfer.copied_bytes}, {"zero_copy", cold && transfer.shared_bytes > 0 && transfer.copied_bytes == 0},
             {"prompt_tokens", prompt.size()}, {"cached_tokens", reused}, {"canonical_replay_tokens", replayed},
+            {"snapshot_restore_bytes", restored_bytes}, {"snapshot_restore_ms", restore_ms},
             {"generated_tokens", generated.size()}, {"verified_tokens", verified}, {"drafted", drafted}, {"accepted", accepted},
             {"prefill_s", prefill_s}, {"handoff_ms", handoff_ms}, {"first_token_s", first_token_s}, {"wall_s", wall_s}, {"decode_tps", std::isfinite(decode_tps) ? decode_tps : 0},
         };
