@@ -15,6 +15,7 @@
 #include <cstring>
 #include <cassert>
 #include <cstdio>  // for GGML_ASSERT
+#include <cstdlib>
 
 #include "repack.h"
 
@@ -4925,6 +4926,86 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
     }
 };
 
+#if defined(__AVX2__) && defined(__AVXVNNI__) && defined(__F16C__) && defined(__FMA__)
+// Routed Q5_1 has per-slot activations. Pack each activation once, then
+// partition (token, slot, 8 output rows) without constructing expert lists.
+class q5_1_routed_traits final : public tensor_traits_base {
+    bool work_size(int, const ggml_tensor * op, size_t & size) override {
+        if (op->op != GGML_OP_MUL_MAT_ID) return false;
+        size = ggml_row_size(GGML_TYPE_Q8_1, ggml_nelements(op->src[1]));
+        return true;
+    }
+
+    bool compute_forward(ggml_compute_params * params, ggml_tensor * out) override {
+        if (out->op != GGML_OP_MUL_MAT_ID) return false;
+        const auto * w = out->src[0];
+        const auto * x = out->src[1];
+        const auto * ids = out->src[2];
+        const int64_t k = w->ne[0];
+        const int64_t m = w->ne[1];
+        const int64_t slots = ids->ne[0];
+        const int64_t blocks = k / QK5_1;
+        const int64_t tiles = m / 8;
+        const int64_t count = x->ne[1] * x->ne[2];
+        const size_t stride = ggml_row_size(GGML_TYPE_Q8_1, k);
+        auto * scratch = static_cast<char *>(params->wdata);
+        const auto quantize = ggml_get_type_traits_cpu(GGML_TYPE_Q8_1)->from_float;
+        GGML_ASSERT(x->type == GGML_TYPE_F32 && x->nb[0] == sizeof(float));
+        GGML_ASSERT(params->wsize >= count * stride);
+        for (int64_t i = params->ith; i < count; i += params->nth) {
+            const auto * row = (const float *) ((const char *) x->data + (i % x->ne[1])*x->nb[1] + (i / x->ne[1])*x->nb[2]);
+            quantize(row, scratch + i*stride, k);
+        }
+        ggml_barrier(params->threadpool);
+        const int64_t work = tiles * slots * ids->ne[1];
+        const int64_t begin = work * params->ith / params->nth;
+        const int64_t end = work * (params->ith + 1) / params->nth;
+        for (int64_t i = begin; i < end;) {
+            const int64_t row = i / tiles;
+            const int64_t tile = i % tiles;
+            const int64_t n = std::min(end - i, tiles - tile);
+            const int64_t slot = row % slots;
+            const int64_t tok = row / slots;
+            const int32_t id = *(const int32_t *) ((const char *) ids->data + tok*ids->nb[1] + slot*ids->nb[0]);
+            auto * dst = (float *) ((char *) out->data + tok*out->nb[2] + slot*out->nb[1]) + 8*tile;
+            if (id == -1) {
+                std::fill_n(dst, 8*n, 0.0f);
+            } else {
+                GGML_ASSERT(id >= 0 && id < w->ne[2]);
+                const auto * xs = (const block_q8_1 *) (scratch + (tok*x->ne[1] + slot%x->ne[1])*stride);
+                const auto * ws = (const block_q5_1x8 *) ((const char *) w->data + id*w->nb[2]) + tile*blocks;
+                ggml_gemv_q5_1_8x4_q8_1(blocks, dst, ws, xs, n*8);
+            }
+            i += n;
+        }
+        return true;
+    }
+
+    int repack(ggml_tensor * t, const void * data, size_t size) override {
+        GGML_ASSERT(t->type == GGML_TYPE_Q5_1 && ggml_is_contiguous(t));
+        GGML_ASSERT(t->ne[1] % 8 == 0 && size == ggml_nbytes(t));
+        const auto * src = static_cast<const block_q5_1 *>(data);
+        auto * dst = static_cast<block_q5_1x8 *>(t->data);
+        const int64_t blocks = t->ne[0] / QK5_1;
+        for (int64_t row = 0; row < ggml_nrows(t); row += 8) {
+            for (int64_t b = 0; b < blocks; ++b, ++dst) {
+                for (int i = 0; i < 8; ++i) {
+                    const auto & in = src[(row+i)*blocks + b];
+                    dst->d[i] = in.data.data.d;
+                    dst->m[i] = in.data.data.m;
+                    for (int g = 0; g < 4; ++g) {
+                        memcpy(dst->qs[g] + 4*i, in.qs + 4*g, 4);
+                        const int sh = 4*(g%2);
+                        dst->qh[g][i] = ((in.qh[g/2] >> sh) & 15) | (((in.qh[g/2+2] >> sh) & 15) << 4);
+                    }
+                }
+            }
+        }
+        return 0;
+    }
+};
+#endif
+
 }  // namespace ggml::cpu::repack
 
 static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(const struct ggml_tensor * cur) {
@@ -4932,6 +5013,18 @@ static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(cons
     if (ggml_cpu_has_sve() && ggml_cpu_get_sve_cnt() == QK8_0 / 2) {
         return nullptr;
     }
+
+#if defined(__AVX2__) && defined(__AVXVNNI__) && defined(__F16C__) && defined(__FMA__)
+    static const bool q5_1_routed = [] {
+        const char * env = std::getenv("GGML_CPU_REPACK_Q5_1_ROUTED");
+        return env && std::strcmp(env, "1") == 0;
+    }();
+    static const ggml::cpu::repack::q5_1_routed_traits q5_1_traits;
+    if (q5_1_routed && cur->type == GGML_TYPE_Q5_1 && cur->ne[0] == 704 &&
+            cur->ne[1] == 2816 && cur->ne[2] == 128 && cur->ne[3] == 1) {
+        return &q5_1_traits;
+    }
+#endif
 
     // instance for Q1_0
     static const ggml::cpu::repack::tensor_traits<block_q1_0, 4, 4, GGML_TYPE_Q8_0> q1_0_4x4_q8_0;

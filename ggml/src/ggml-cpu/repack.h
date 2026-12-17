@@ -10,6 +10,20 @@
 
 ggml_backend_buffer_type_t ggml_backend_cpu_repack_buffer_type(void);
 
+// Each group stores four consecutive low nibbles (and their four paired
+// high nibbles) per output row, followed by that group's eight high-bit masks.
+struct block_q5_1x8 {
+    ggml_half d[8];
+    ggml_half m[8];
+    uint8_t qs[4][32];
+    uint8_t qh[4][8];
+};
+static_assert(sizeof(block_q5_1x8) == 8 * sizeof(block_q5_1), "Q5_1 repack must be size-neutral");
+
+#if defined(__AVX2__) && defined(__AVXVNNI__) && defined(__F16C__) && defined(__FMA__)
+void ggml_gemv_q5_1_8x4_q8_1(int nb, float * dst, const block_q5_1x8 * weights, const block_q8_1 * act, int nrows);
+#endif
+
 template <int K> constexpr int QK_0() {
     if constexpr (K == 1) {
         return QK1_0;

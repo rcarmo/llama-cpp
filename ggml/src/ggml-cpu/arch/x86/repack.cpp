@@ -1697,6 +1697,38 @@ void ggml_gemv_iq4_nl_8x8_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const 
     ggml_gemv_iq4_nl_8x8_q8_0_generic(n, s, bs, vx, vy, nr, nc);
 }
 
+#if defined(__AVX2__) && defined(__AVXVNNI__) && defined(__F16C__) && defined(__FMA__)
+void ggml_gemv_q5_1_8x4_q8_1(int nb, float * dst, const block_q5_1x8 * weights, const block_q8_1 * act, int nrows) {
+    const __m256i nibble = _mm256_set1_epi8(15);
+    const __m256i high_bit = _mm256_set1_epi8(16);
+    const __m256i bits = _mm256_set1_epi32(0x08040201);
+    const __m256i groups = _mm256_setr_epi32(0x00000000, 0x01010101, 0x02020202, 0x03030303,
+                                           0x04040404, 0x05050505, 0x06060606, 0x07070707);
+    for (int row = 0; row < nrows; row += 8, weights += nb) {
+        __m256 dot = _mm256_setzero_ps();
+        __m256 affine = _mm256_setzero_ps();
+        for (int b = 0; b < nb; ++b) {
+            __m256i sum = _mm256_setzero_si256();
+            for (int g = 0; g < 4; ++g) {
+                const __m256i q = _mm256_loadu_si256((const __m256i *) weights[b].qs[g]);
+                const __m256i h = _mm256_shuffle_epi8(_mm256_broadcastq_epi64(_mm_loadl_epi64((const __m128i *) weights[b].qh[g])), groups);
+                const __m256i h0 = _mm256_and_si256(_mm256_cmpeq_epi8(_mm256_and_si256(h, bits), bits), high_bit);
+                const __m256i h1 = _mm256_and_si256(_mm256_cmpeq_epi8(_mm256_and_si256(_mm256_srli_epi16(h, 4), bits), bits), high_bit);
+                int32_t a0, a1;
+                memcpy(&a0, act[b].qs + 4*g, sizeof(a0));
+                memcpy(&a1, act[b].qs + 16 + 4*g, sizeof(a1));
+                sum = _mm256_dpbusd_avx_epi32(sum, _mm256_or_si256(_mm256_and_si256(q, nibble), h0), _mm256_set1_epi32(a0));
+                sum = _mm256_dpbusd_avx_epi32(sum, _mm256_or_si256(_mm256_and_si256(_mm256_srli_epi16(q, 4), nibble), h1), _mm256_set1_epi32(a1));
+            }
+            const __m256 d = _mm256_mul_ps(GGML_F32Cx8_LOAD(weights[b].d), _mm256_set1_ps(GGML_CPU_FP16_TO_FP32(act[b].data.data.d)));
+            dot = _mm256_fmadd_ps(d, _mm256_cvtepi32_ps(sum), dot);
+            affine = _mm256_fmadd_ps(GGML_F32Cx8_LOAD(weights[b].m), _mm256_set1_ps(GGML_CPU_FP16_TO_FP32(act[b].data.data.s)), affine);
+        }
+        _mm256_storeu_ps(dst + row, _mm256_add_ps(dot, affine));
+    }
+}
+#endif
+
 void ggml_gemv_mxfp4_8x8_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, const void * GGML_RESTRICT vy, int nr, int nc) {
 #if defined(__AVX2__)
     __m256i signextendlut = _mm256_castsi128_si256(_mm_loadu_si128((const __m128i*)kvalues_mxfp4));
