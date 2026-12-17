@@ -239,6 +239,42 @@ The contiguous-row test reads 205 real attention and shared FFN projections (1.7
 
 Prompt lookup also failed its offline gate. With the deployed Gemma4 tokenizer and chat template, all three reconstructed prompt counts matched the observed requests. Replaying retokenized visible output against 2-, 3-, 4- and 6-token history matches (cap 8) avoided at most 2 of 191 target passes on the warm prose fixture (1.05%, assuming free verification; gate 8%). The label append had no proposals. The tool result yielded four matches with 2-token lookup, but visible retokenization recovered only 7 of 11 generated tokens. This is coverage on three fixtures, not a verifier or transport benchmark. No lookup code was added to the server.
 
+### Selective Q6_K decode trial, 17 December
+
+Sigma kept the original GGUF and runtime `3f7816f7e`. The smaller GGUF completed its first seed and continuation, but hit the 28 GiB serving cgroup cap. There is no qualified warm throughput result or candidate quality result.
+
+The Q8_0 replay compared the same 1024 x 2816 projection with a 2.92 MiB resident slice and a 748 MiB stream. Across five pairs, median wall time rose from 47.86 to 88.60 microseconds per call at about 1.603 million instructions per call in both arms. Last-level cache misses rose from single digits to about 47,430 per streamed call. Counters ran for the full measurement and no timed faults occurred. This measures the cost of streaming those weights, not whole-model bandwidth.
+
+The separate GGUF converts 175 dense Q8_0 tensors and the tied embedding/output tensor to Q6_K. Thirty projection matrices with incompatible dimensions stayed Q8_0; all 482 unconverted tensors were verified byte-for-byte, including the expert weights. The file is 534,076,928 bytes smaller. The five offline dense-plus-head sweeps saved a median 8.29 ms per simulated token. With deterministic synthetic activations, the head matched top-1 on 20/20 seeds and retained 95% of top-10 entries. This check did not run the model end to end.
+
+The first HTTP window stopped on the unchanged Q8_0 control after 27,243 `memory.events:max` events. A separate original-GGUF diagnostic passed with eager mmap prefetch both on and off, but peak charge rose from 22.11 to 26.12 GiB with prefetch off. An earlier diagnostic relink failed context creation and was excluded. The corrected diagnostic did not isolate the cause of the intermittent cap failures.
+
+#### Demand-zero CPU K/V during cold prefill
+
+Trial build `3a62da452` uses the snapshot allocator from `77abf824b` for native CPU K/V buffers in Gemma4 split prefill when `LLAMA_GEMMA4_COLD_KV_DEMAND_ZERO=1`. Untouched pages read as zero; the normal allocator remains the fallback. The Vulkan allocator, one 128K slot and ownership transfer from `63c3811e1` are unchanged. Both arms kept file-backed Q5_1 and the deployed three-layer Vulkan profile. With the original GGUF, two fresh-process pairs ran in B1/A1/A2/B2 order with the same build and only the allocator flag changed:
+
+| Pair | Sampled peak anonymous charge, off / on | Cgroup `memory.peak`, off / on |
+|---|---:|---:|
+| 1 | 10.82 / 7.76 GiB | 25.77 / 15.30 GiB |
+| 2 | 10.82 / 7.76 GiB | 23.17 / 19.08 GiB |
+
+Responses matched within each pair: the cold seed shared 4,288,675,840 bytes and copied zero, and each continuation generated 192 tokens with 18 of 65 prompt tokens reused. The held-out candidate run peaked at 22.71 GiB and passed UI, tool round trip, SSE cancellation and recovery, default snapshot restore (139/140 tokens) and cross-ID isolation. All arms recorded zero swap, `max` and OOM events. This was a resource test with short prompts; a populated near-128K context was not tested. The cold allocator flag was not deployed.
+
+#### HTTP qualification with the same allocator on both arms
+
+Both arms used `3a62da452` with demand-zero cold CPU K/V enabled, regular mmap prefetch, CPU8/`0xff`, three resident Vulkan layers, batch 512, microbatch 128 and a 160 MiB snapshot budget. The first pair was the only one attempted:
+
+| GGUF | Peak at readiness | Peak through continuation | `memory.events:max` | Cold seed HTTP | Warm continuation HTTP |
+|---|---:|---:|---:|---:|---:|
+| Original Q8_0 projections | 10.36 GiB | 15.55 GiB | 0 | 4.654 s | 22.953 s |
+| Selective Q6_K | 24.32 GiB | 28.00 GiB | 14,438 | 5.367 s | 23.393 s |
+
+Both continuations returned HTTP 200 with 192 output tokens and 18 of 65 tokens reused. At the first sampled limit event, Q6_K charged 7.76 GiB of anonymous memory and 17.66 GiB of file memory excluding shmem. Both arms had zero swap and OOM events. File charge dominated the observed difference; the samples do not separate GGUF, repacked weights and other file-backed pages. The original model passed the held-out quality and API checks at a peak of 23.11 GiB. The guard ended the trial at the first failing arm's resource check, before Q6_K quality or API checks. The HTTP times record the attempts; the failed pair is excluded from throughput scoring.
+
+The guard logged `RESTORED_EXACT`. The original GGUF and `3f7816f7e` executable, libraries and flags were verified on the LAN service, with one idle 131,072-token slot, UI HTTP 200 and a restored peak of 25.01 GiB. Swap, `max` and OOM counters were zero on restoration. The separate Q6_K GGUF was retained; no rollout or cap change was made.
+
+Evidence on Sigma is under `~/workspace/tmp/llama-cpp/runs/`: `gemma4-q8-memory-f845a1626/` for the offline replay, `gemma4-q6-qualify-f845a1626/` for the conversion and first control, `gemma4-mmap-charge-f845a1626/` for the prefetch screen, `gemma4-cold-kv-f845a1626/` for the allocator pairs and `gemma4-q6-http-3a62da452/` for the final qualification and restore counters.
+
 ## Rollback
 
 To roll back file-backed Q5_1 packing, use `split-77abf824b/bin` for both executable and libraries. Keep the three-layer flags, 160 MiB snapshot budget and 32×32 tile setting, and omit `GGML_CPU_REPACK_Q5_1_DIR`. The guarded trial restored and verified this exact runtime before cutover. On Sigma, the checked rollback command is `~/workspace/tmp/llama-cpp/runs/gemma4-q5-fileback-9878b561a/deploy.sh rollback`. Run it only when the serving slot is idle.
