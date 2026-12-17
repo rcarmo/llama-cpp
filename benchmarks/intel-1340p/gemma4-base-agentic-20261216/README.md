@@ -192,6 +192,22 @@ Three alternating fresh-process pairs reused 139 of 140 prompt tokens and restor
 
 The live test took 0.499 s and reused 139 tokens without a `cache_prompt` field. Held-out reset, bypass, changed-prefix fallback, byte-budget eviction, tools and SSE recovery passed. The trials and cutover recorded zero cgroup swap, `max` or OOM events.
 
+### Q5_1 expert-down row packing (not deployed)
+
+The eight-row AVX-VNNI candidate `6fbe89f1c` failed the 28 GiB cgroup gate. Each packed Q5_1 block retains the original quant bits and FP16 scales and minima. For this model, CPU_REPACK grew from 7,456.62 to 12,720.12 MiB: all 29 CPU Q5_1 expert banks moved from file-backed weights to anonymous packed storage. Block size was unchanged, but process memory was not.
+
+A single-thread replay using the real layer-25 bank (K=704, N=2816, 128 experts, top 8) passed 30 comparisons, including strided and skipped routes, broadcast activations and scaled outputs. Median routed graph throughput rose 52.94% across six timings. This replay measures the routed operator only.
+
+| HTTP attempt | Cold seed | Warm 192-token continuation | Peak serving cgroup | `memory.events:max` |
+|---|---:|---:|---:|---:|
+| Initial control; candidate placement check aborted before HTTP | 10.518 s | 23.896 s | 19.25 GiB | 0 |
+| Fresh control, `77abf824b` | 14.604 s | 24.030 s | 21.46 GiB | 0 |
+| Candidate, `6fbe89f1c` | 26.777 s | 21.265 s | 28.00 GiB | 9,093 |
+
+Both measured arms used CPU8/`0xff`, the same three-layer Vulkan prefill, and 18 cached tokens out of 65 on the continuation. The candidate had zero swap and OOM events, but the limit events ended the trial after the first pair. It did not qualify for a throughput claim or rollout. Candidate tool, SSE and snapshot checks did not run. The guard restored `77abf824b`; the restored LAN service passed those checks, the UI and one idle 128K slot with zero swap, `max` or OOM events. A snapshot hit reused 139/140 tokens in 0.494 s.
+
+Prior features reused: CPU_REPACK placement and the `MUL_MAT_ID` scale epilogue (layer-25 replay); split zero-copy handoff `63c3811e1`, direct UMA `67977225d`, and the three-layer tile stack `fdca4816c` (same runtime flags and 4,288,675,840 shared bytes with zero copies on the seed); default snapshots `5a56ac233` and demand-zero restore `77abf824b` (unchanged libraries, verified after rollback). An mmap-backed packed bank is a follow-up to test before another full-model trial; the all-bank anonymous allocation failed the memory gate.
+
 ## Rollback
 
 To roll back demand-zero restore only, use `split-5a56ac233/bin` for both executable and libraries with the same three-layer flags, 160 MiB snapshot budget and 32×32 tile setting.
