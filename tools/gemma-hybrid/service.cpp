@@ -257,7 +257,7 @@ public:
         gemma_hybrid::normalize_tool_choice(request);
         if (cancelled()) throw std::runtime_error("request cancelled");
         const bool cache_allowed = cfg.conversation_cache_mib && gemma4_target && target_only() &&
-            !conversation.empty() && conversation.size() <= 256 && request.value("cache_prompt", false);
+            !conversation.empty() && conversation.size() <= 256 && request.value("cache_prompt", true);
         const auto previous = cfg.conversation_cache_mib ? owner_state.value() : std::string();
         const auto admission = owner_state.classify_and_update(conversation, committed, prior_tools, request, epoch, cancel_epoch);
         try {
