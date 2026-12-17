@@ -1,6 +1,6 @@
 # Model navigation
 
-**Sigma status, 16 December 2026:** Gemma4-26B-A4B `-it` MXFP4_MOE is the active 128K CPU service. See [the accepted agentic cache profile](../../../benchmarks/intel-1340p/gemma4-base-agentic-20261216/README.md) and [current operating status](../intel-i5-1340p/sigma-model-serving.md).
+**Sigma status, 17 December 2026:** [Phi-4-mini-instruct Q4_K_M](../../../benchmarks/intel-1340p/phi4-mini-sigma-20261217/README.md) is active at 128K. Gemma4 is stopped for rollback. See [current operating status](../intel-i5-1340p/sigma-model-serving.md).
 
 The same work can be read by model family instead of by host. That matters whenever one model appears on more than one machine or when a newer report keeps an older one only as rollback context.
 
@@ -27,7 +27,7 @@ The same work can be read by model family instead of by host. That matters whene
 
 ## Gemma
 
-* Base Gemma4-26B-A4B: [128K agentic CPU deployment](../../../benchmarks/intel-1340p/gemma4-base-agentic-20261216/README.md), after the [24 October five-model comparison](../intel-i5-1340p/thinkingcap-gemma4-20261024.md). The active profile uses the instruction-tuned MXFP4_MOE file with prompt-cache append reuse; ThinkingCap is historical.
+* Base Gemma4-26B-A4B: [128K agentic CPU deployment](../../../benchmarks/intel-1340p/gemma4-base-agentic-20261216/README.md), after the [24 October five-model comparison](../intel-i5-1340p/thinkingcap-gemma4-20261024.md). The retained profile uses the instruction-tuned MXFP4_MOE file with prompt-cache append reuse; ThinkingCap is historical.
 
 * Gemma 4 E4B
   * Sigma operations: [retained32K E4B zero-copy service](../intel-i5-1340p/gemma-local-provider-runbook.md), [qualification and post-change live verification](../../../benchmarks/intel-1340p/gemma-zero-copy-service-20260915/README.md), [historical 128K CPU runbook](../intel-i5-1340p/intel-1340p-gemma4-runbook.md), [historical concurrency benchmark](../intel-i5-1340p/gemma-local-provider-benchmark-2026-08-02.md)

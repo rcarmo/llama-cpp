@@ -275,6 +275,14 @@ The guard logged `RESTORED_EXACT`. The original GGUF and `3f7816f7e` executable,
 
 Evidence on Sigma is under `~/workspace/tmp/llama-cpp/runs/`: `gemma4-q8-memory-f845a1626/` for the offline replay, `gemma4-q6-qualify-f845a1626/` for the conversion and first control, `gemma4-mmap-charge-f845a1626/` for the prefetch screen, `gemma4-cold-kv-f845a1626/` for the allocator pairs and `gemma4-q6-http-3a62da452/` for the final qualification and restore counters.
 
+### Web UI cache fix, 17 December
+
+Build `55f7d88e6` rejects prompt-only requests (`n_predict: 0` or `max_tokens: 0`) with HTTP 400 before they can change the resident slot. The optional Web UI setting **Pre-fill KV cache after response** sends an anonymous `n_predict: 0` request. The previous split server ignored that field and started a new generation, which could evict the active chat. Leave that setting off on this profile. Ordinary append reuse and eligible conversation snapshots are unchanged. Final response timings now include `cache_n`, the reused prompt-token count used by the Web UI.
+
+The loopback test replayed the Web UI request shapes and verified tools, SSE cancellation and recovery, cross-ID isolation and exact zero-copy handoff. The LAN cutover verified one 131,072-token slot and HTTP 200 for the UI. The unsupported request returned HTTP 400 in 3 ms without changing the resident slot. The next turn reused 118 of 140 prompt tokens in 2.50 s; returning to the same eligible chat reused 139 of 140 tokens in 0.488 s, including 64 ms to restore the snapshot. Cutover peak was 25.49 GiB with zero swap, OOM or cgroup memory-limit events. The 1,024-token snapshot admission limit still applies when switching chats; it does not cap in-slot append reuse.
+
+The patched Gemma4 runtime is retained for rollback from the [Phi profile](../phi4-mini-sigma-20261217/README.md). Local cutover checks and the exact pre-patch launch configuration are in `~/workspace/tmp/llama-cpp/runs/gemma4-ui-preencode-c3aa8d004/`.
+
 ## Rollback
 
 To roll back file-backed Q5_1 packing, use `split-77abf824b/bin` for both executable and libraries. Keep the three-layer flags, 160 MiB snapshot budget and 32×32 tile setting, and omit `GGML_CPU_REPACK_Q5_1_DIR`. The guarded trial restored and verified this exact runtime before cutover. On Sigma, the checked rollback command is `~/workspace/tmp/llama-cpp/runs/gemma4-q5-fileback-9878b561a/deploy.sh rollback`. Run it only when the serving slot is idle.

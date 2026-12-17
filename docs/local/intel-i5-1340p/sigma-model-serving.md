@@ -1,16 +1,23 @@
 # Sigma model-serving status
 
-Gemma4-26B-A4B `-it` MXFP4_MOE serves Sigma at 128K. The [production split profile and benchmark](../../../benchmarks/intel-1340p/gemma4-base-agentic-20261216/README.md#production-split-at-128k) were verified on 17 December 2026.
+Phi-4-mini-instruct Q4_K_M serves Sigma at `http://192.168.1.70:11434/` under the API alias `phi-4-mini-it`. Gemma4 is stopped and retained for rollback. See the [Phi trial and LAN profile](../../../benchmarks/intel-1340p/phi4-mini-sigma-20261217/README.md).
 
-- Endpoint: `http://192.168.1.70:11434/`. Transient user unit: `llama-gemma4-26b-a4b-mxfp4-moe-128k-split.service`. There is no boot enablement or restart policy.
-- Runtime: `~/workspace/tmp/llama-cpp/runs/gemma4-q5-fileback-9878b561a/bin/llama-gemma-zero-copy-server` (`3f7816f7e`). `GGML_CPU_REPACK_Q5_1_DIR` points to the run's `backing/` directory. Keep both directories while deployed. The exact demand-zero rollback at `~/.local/lib/llama-gemma4-26b-a4b/split-77abf824b/bin` remains installed.
-- One 131,072-token slot, three Vulkan prefill layers with resident GPU weights, CPU-repacked decode and in-slot append reuse. Embedded Web UI and OpenAI chat/tool calls are enabled.
-- Decode/batch threads: 8/16, masks `0xff`/`0xffff`. Batch/microbatch: 512/128. F16 K/V, Flash Attention off, no MTP. Output cap: 4,096 tokens.
-- Limits: `CPUQuota=800%`, `MemoryMax=28G`, `MemorySwapMax=0`. Production verification had zero memory-limit hits, swap or OOM.
-- [Direct UMA uploads](../../../benchmarks/intel-1340p/gemma4-base-agentic-20261216/README.md#direct-uma-uploads) improved matched cold HTTP throughput by a median 12.55% over the previous split (587 prompt + 64 output, three pairs). Live smoke: 24.49 overall tok/s. Warm tool append, SSE cancellation and recovery passed.
-- [Snapshots and 32×32 routed MMQ](../../../benchmarks/intel-1340p/gemma4-base-agentic-20261216/README.md#production-snapshot-and-tile-profile-17-december): `--conversation-cache-mib 160` and `GGML_VK_GEMMA_MMQ_TILE_32=1`. Eligible requests with a stable `X-Conversation-Id` use snapshots by default, including requests from the Web UI. `cache_prompt: false` bypasses and invalidates the snapshot for that ID. Requests without an ID do not use snapshots.
-- [Demand-zero K/V restore](../../../benchmarks/intel-1340p/gemma4-base-agentic-20261216/README.md#demand-zero-kv-restore) cut median paired snapshot-hit HTTP latency by 73.5% in its original rollout. The current live snapshot check reused 139 of 140 tokens in 0.532 s.
-- [File-backed Q5_1 packing](../../../benchmarks/intel-1340p/gemma4-base-agentic-20261216/README.md#file-backed-q5_1-expert-down-packing) raised median full-HTTP warm throughput by 6.54% across three pairs. Live peak was 26.32 GiB with zero swap, OOM or cgroup memory-limit events.
-- CPU rollback: `~/.local/lib/llama-gemma4-26b-a4b/343c4216e/bin/llama-server` with the [CPU rollback configuration](../../../benchmarks/intel-1340p/gemma4-base-agentic-20261216/README.md#cpu-rollback-configuration). Qwen4 remains stopped.
+- Transient user unit: `llama-phi4-mini-it.service`. No boot enablement or restart policy.
+- One 131,072-token slot, Iris Xe Vulkan offload, Flash Attention, Q8_0 K/V and a 160 MiB prompt cache. Limits: `CPUQuota=800%`, `MemoryMax=20G`, `MemorySwapMax=0`.
+- Last cutover verified the Web UI, alias, slot and a chat response. Peak was 11.78 GiB with zero swap, OOM or memory-limit events. Required tool calling failed in the earlier LAN trial. The longest verified prompt had 8,215 tokens.
+
+## System messages
+
+The built-in Web UI defaults **System Message** to blank. The example text shown while the field is empty is a placeholder. A non-empty value can be saved as the system message for a new conversation. Existing chats can carry their own saved system message. Direct API callers supply a system message in `messages` when needed. Neither Sigma profile adds a default prose instruction. The model chat template adds role markers and can format tool definitions supplied with a request.
+
+## Restore Gemma4
+
+Run the following on Sigma as the service user, when Phi is idle. The launcher checks the current runtime before stopping it and verifies Gemma4 health, context and arguments after starting it.
+
+```sh
+~/workspace/tmp/llama-cpp/runs/phi4-mini-return-55f7d88e6/switch.sh rollback
+```
+
+This selects `gemma4-26b-a4b-mxfp4-it` at the same endpoint, with the [Web UI cache fix](../../../benchmarks/intel-1340p/gemma4-base-agentic-20261216/README.md#web-ui-cache-fix-17-december) (`55f7d88e6`). Keep `gemma4-ui-preencode-c3aa8d004/bin/` and `gemma4-q5-fileback-9878b561a/backing/` in the run tree. The retained profile uses one 128K slot, three resident Vulkan prefill layers, CPU-repacked decode, F16 K/V, Flash Attention off, CPU8/batch16, batch/microbatch 512/128 and `--conversation-cache-mib 160`. The cap remains 28 GiB with swap disabled. Cross-chat snapshots use a stable `X-Conversation-Id` and admit at most 1,024 retained tokens. `cache_prompt: false` bypasses and invalidates the snapshot for that ID. The [Gemma4 benchmark and rollback notes](../../../benchmarks/intel-1340p/gemma4-base-agentic-20261216/README.md#rollback) retain older builds.
 
 The earlier [Inkling production record](../../../benchmarks/intel-1340p/inkling2-cache-serving-20261121/production-20261122/README.md), [Bonsai 2.5 trial](../../../benchmarks/intel-1340p/bonsai25-ptq1-20261125/README.md), [Qwen4 stacked decode deployment](../../../benchmarks/intel-1340p/qwen4-stacked-decode-20261213/README.md), [October status](model-serving-status-20261023.md) and [Gemma/Huihui/Bonsai 2 runbook](gemma-local-provider-runbook.md) are historical or rollback references. They are not active service descriptions.

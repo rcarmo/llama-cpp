@@ -4,6 +4,8 @@ The dated campaigns below are the quickest way to see what superseded what. Unda
 
 ## 2026-12
 
+* 2026-12-17 -- [Phi-4-mini-instruct on Sigma](../../../benchmarks/intel-1340p/phi4-mini-sigma-20261217/README.md): 4K CPU retest, 128K Vulkan trial and LAN cutover. [Gemma4 Web UI cache fix](../../../benchmarks/intel-1340p/gemma4-base-agentic-20261216/README.md#web-ui-cache-fix-17-december) retained for rollback.
+
 * 2026-12-16 -- [Gemma4-26B-A4B 128K agentic CPU deployment on Sigma](../../../benchmarks/intel-1340p/gemma4-base-agentic-20261216/README.md): verified `-it` MXFP4_MOE download, CPU8/ubatch512 tuning, MTP and Flash Attention rejection, and a 74.61% warmed tool-result cache gain.
 
 * 2026-12-13 -- [Stacked Qwen4 CPU decode on Sigma](../../../benchmarks/intel-1340p/qwen4-stacked-decode-20261213/README.md): IQ3_S gather plus Q6_K/Q8_0/Q5_K pairing. Q5 added a 1.51% median warmed 3K decode gain across 3/3 positive pairs; exact output, corrected repeated controls and live rollback checks passed.

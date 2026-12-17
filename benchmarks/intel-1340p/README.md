@@ -2,7 +2,7 @@
 
 This directory is the raw evidence spine for the `sigma` work. It covers the July Qwen CPU/Vulkan campaign, the August Maple and Ornith/Gemma studies, the September Gemma optimisation series and the later Intel Xe handoff work.
 
-**Sigma status, 16 December 2026:** Gemma4-26B-A4B `-it` MXFP4_MOE is the active 128K CPU service. The accepted agentic cache profile is recorded in [the Gemma4 deployment](gemma4-base-agentic-20261216/README.md). Qwen4 remains installed and stopped for rollback. See [current operating status](../../docs/local/intel-i5-1340p/sigma-model-serving.md).
+**Sigma status, 17 December 2026:** [Phi-4-mini-instruct Q4_K_M](phi4-mini-sigma-20261217/README.md) is active with one 128K slot. Gemma4 is stopped for rollback. See [current operating status](../../docs/local/intel-i5-1340p/sigma-model-serving.md).
 
 ## Upstream integration
 
