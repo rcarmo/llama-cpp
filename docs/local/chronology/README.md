@@ -4,6 +4,8 @@ The dated campaigns below are the quickest way to see what superseded what. Unda
 
 ## 2026-12
 
+* 2026-12-19 -- [Chonk verifier integration](../cross-platform/chonk-integration-20261219.md): opt-in bucketing and n-gram draft accounting.
+
 * 2026-12-17 -- [Phi-4-mini-instruct on Sigma](../../../benchmarks/intel-1340p/phi4-mini-sigma-20261217/README.md): 4K CPU retest, 128K Vulkan trial and LAN cutover. [Gemma4 Web UI cache fix](../../../benchmarks/intel-1340p/gemma4-base-agentic-20261216/README.md#web-ui-cache-fix-17-december) retained for rollback.
 
 * 2026-12-16 -- [Gemma4-26B-A4B 128K agentic CPU deployment on Sigma](../../../benchmarks/intel-1340p/gemma4-base-agentic-20261216/README.md): verified `-it` MXFP4_MOE download, CPU8/ubatch512 tuning, MTP and Flash Attention rejection, and a 74.61% warmed tool-result cache gain.

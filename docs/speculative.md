@@ -485,6 +485,12 @@ Each n-gram implementation has its own parameter:
 - `--spec-ngram-map-k-min-hits` for `ngram-map-k`
 - `--spec-ngram-map-k4v-min-hits` for `ngram-map-k4v`
 
+## Verifier buckets
+
+Set `LLAMA_SPEC_VERIFY_BUCKETS=4,8,16,32` before starting the process to limit the number of draft widths sent to the verifier. For each draft, the dispatcher applies the request's existing limit, then rounds down to the largest configured width that fits. Drafts below the smallest width are unchanged (for example, MTP1 stays at one token in this example). Widths are draft tokens; verifier batches also contain the target token. No padding is added and the target still verifies all offered tokens.
+
+The setting is off by default. Separate widths with commas, semicolons or whitespace. Valid widths are integers from 1 to 1024; an invalid value disables bucketing. Fewer widths can reduce graph shape changes, but shorter drafts can also lower acceptance work per pass. Measure request wall time for your hardware and workload before enabling it.
+
 ## Statistics
 Each speculative decoding implementation prints statistics.
 

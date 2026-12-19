@@ -492,6 +492,10 @@ if (NOT GGML_BACKEND_DL AND GGML_CPU)
     llama_build_and_test(test-ngram-cache.cpp)
     llama_build_and_test(test-ngram-cache-lifecycle.cpp)
     llama_build_and_test(test-ngram-adaptive.cpp)
+    llama_build_and_test(test-speculative-buckets.cpp ARGS disabled "${SPEC_TARGET_DIR}/llama-dense.gguf")
+    set_tests_properties(test-speculative-buckets PROPERTIES ENVIRONMENT "LLAMA_SPEC_VERIFY_BUCKETS=" FIXTURES_REQUIRED speculative-model)
+    llama_test(test-speculative-buckets NAME test-speculative-buckets-opt-in ARGS enabled "${SPEC_TARGET_DIR}/llama-dense.gguf")
+    set_tests_properties(test-speculative-buckets-opt-in PROPERTIES ENVIRONMENT "LLAMA_SPEC_VERIFY_BUCKETS=4,8,12" FIXTURES_REQUIRED speculative-model)
 endif()
 
 # libmtmd

@@ -10,11 +10,13 @@
 #include "ngram-map.h"
 #include "ngram-mod.h"
 #include "sampling.h"
+#include "speculative-buckets.h"
 
 #include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstring>
+#include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <map>
@@ -212,6 +214,8 @@ struct common_speculative_impl {
     virtual void draft(common_speculative_draft_params_vec & dparams) = 0;
 
     virtual void accept(llama_seq_id seq_id, uint16_t n_accepted, bool is_other) = 0;
+
+    virtual void on_draft_truncated(llama_seq_id, size_t) {}
 
     virtual void observe(llama_seq_id, int, int, int64_t) {}
 
@@ -2813,6 +2817,10 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
         }
     }
 
+    void on_draft_truncated(llama_seq_id seq_id, size_t n_draft) override {
+        sinfos[seq_id].n_draft_last = n_draft;
+    }
+
     void accept(llama_seq_id seq_id, uint16_t n_accepted, bool is_other) override {
         if (is_other) {
             return;
@@ -3736,6 +3744,15 @@ void common_speculative_draft(common_speculative * spec) {
         return;
     }
 
+    static const auto buckets = [] {
+        const char * env = std::getenv("LLAMA_SPEC_VERIFY_BUCKETS");
+        auto widths = common_speculative_parse_buckets(env ? env : "");
+        if (env && *env && widths.empty()) {
+            SPC_WRN("%s: invalid LLAMA_SPEC_VERIFY_BUCKETS; bucketing disabled\n", __func__);
+        }
+        return widths;
+    }();
+
     auto & dparams = spec->dparams;
 
     {
@@ -3787,29 +3804,27 @@ void common_speculative_draft(common_speculative * spec) {
             if (dp.drafting && !result.empty()) {
                 dp.drafting = false;
 
-                if (dp.n_max > 0) {
-                    if (!result.empty() && (int) result.size() > dp.n_max) {
-                        SPC_DBG("truncating draft to %d tokens\n", dp.n_max);
-                        result.resize(dp.n_max);
-
-                        // trim the candidates only if the drafter produced them (n-gram drafters do not)
-                        if (dp.result_q && !dp.result_q->empty()) {
-                            dp.result_q->resize(dp.n_max);
-                        }
+                const size_t original_size = result.size();
+                const size_t limit = dp.n_max > 0 ? std::min(original_size, (size_t) dp.n_max) : original_size;
+                const size_t width = common_speculative_bucket_width(limit, buckets);
+                if (width < original_size) {
+                    SPC_DBG("truncating draft from %zu to %zu tokens\n", original_size, width);
+                    result.resize(width);
+                    // Lookup produces no probabilities; model drafters provide one vector per token.
+                    if (dp.result_q && !dp.result_q->empty()) {
+                        GGML_ASSERT(dp.result_q->size() == original_size);
+                        dp.result_q->resize(width);
                     }
+                    impl->on_draft_truncated(seq_id, width);
                 }
 
-                if (!result.empty()) {
-                    SPC_DBG("called impl %s, hist size = %zu, call_count = %zu, gen = %zu\n",
-                            common_speculative_type_to_str(impl.get()->type).c_str(), dp.prompt->size(),
-                            impl.get()->n_call_draft, result.size());
+                SPC_DBG("called impl %s, hist size = %zu, call_count = %zu, gen = %zu\n",
+                        common_speculative_type_to_str(impl.get()->type).c_str(), dp.prompt->size(),
+                        impl.get()->n_call_draft, result.size());
 
-                    // remember which implementation was used
-                    spec->impl_last[seq_id] = impl.get();
-
-                    impl->n_gen_drafts++;
-                    impl->n_gen_tokens += result.size();
-                }
+                spec->impl_last[seq_id] = impl.get();
+                impl->n_gen_drafts++;
+                impl->n_gen_tokens += result.size();
             }
 
             if (dp.drafting) {
