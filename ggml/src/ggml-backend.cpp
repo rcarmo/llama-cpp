@@ -1461,6 +1461,7 @@ struct ggml_backend_sched {
     // waiting for; uploads run through a second backend instance on the same device so
     // they overlap compute, alternating between two staging slots
     bool prefetch_experts;
+    bool prefetch_lookahead;
     ggml_backend_t prefetch_backend;
     int prefetch_n_slots;
     size_t prefetch_cap;
@@ -2689,6 +2690,78 @@ static void ggml_backend_sched_prefetch_inputs(ggml_backend_sched_t sched, int s
     }
 }
 
+// Keep the scheduler copy at its original address for allocator reuse, later split readers,
+// and captured graphs. The side stream writes only the staging slot; the consumer stream
+// copies that slot into the scheduler copy after it has finished earlier work.
+struct ggml_sched_expert_lookahead {
+    ggml_tensor * input = nullptr;
+    int slot = -1;
+};
+
+static ggml_tensor ggml_backend_sched_staged_tensor(ggml_backend_sched_t sched, const ggml_tensor * dst, int slot) {
+    ggml_tensor staged = *dst;
+    staged.buffer = sched->prefetch_slots[slot];
+    staged.data   = ggml_backend_buffer_get_base(staged.buffer);
+    return staged;
+}
+
+static ggml_sched_expert_lookahead ggml_backend_sched_lookahead(ggml_backend_sched_t sched, int split_id) {
+    if (!sched->prefetch_experts || split_id + 1 >= sched->n_splits) {
+        return {};
+    }
+    const auto & prev = sched->splits[split_id];
+    const auto & next = sched->splits[split_id + 1];
+    if (prev.backend_id != 0 || next.backend_id != 0 || next.graph.n_nodes == 0) {
+        return {};
+    }
+    const ggml_tensor * node = next.graph.nodes[0];
+    if (node->op != GGML_OP_MUL_MAT_ID || !(node->flags & GGML_TENSOR_FLAG_COMPUTE)) {
+        return {};
+    }
+    ggml_backend_t backend = sched->backends[0];
+    const auto host_buft = ggml_backend_dev_host_buffer_type(backend->device);
+    if (!host_buft || !backend->iface.set_tensor_async || !backend->iface.cpy_tensor_async) {
+        return {};
+    }
+    for (int i = 0; i < next.n_inputs; ++i) {
+        ggml_tensor * input = next.inputs[i];
+        if (!ggml_backend_sched_is_host_weight(input) || input->buffer->buft != host_buft ||
+                input->op != GGML_OP_NONE || input->view_src || (input->flags & (GGML_TENSOR_FLAG_INPUT | GGML_TENSOR_FLAG_OUTPUT)) ||
+                !sched->hv_tensor_requires_copy[hash_id(input)]) {
+            continue;
+        }
+        const ggml_tensor * dst = tensor_copy(input, 0, sched->cur_copy);
+        const ggml_tensor * ids = node->src[2];
+        const size_t bytes = ggml_nbytes(input);
+        if (!dst || node->src[0] != dst || dst->view_src || !dst->buffer || dst->buffer->buft != ggml_backend_get_default_buffer_type(backend) ||
+                ids->ne[0]*ids->ne[1] < 2*input->ne[2] || bytes == 0) {
+            continue;
+        }
+        // A view or in-place op in the preceding split can write to the host source.
+        bool written = false;
+        for (int j = 0; j < prev.graph.n_nodes && !written; ++j) {
+            const ggml_tensor * writer = prev.graph.nodes[j];
+            written = !ggml_is_view_op(writer->op) && ggml_sched_cpu_async::aliases(writer, input);
+        }
+        if (written || !ggml_backend_sched_prefetch_init(sched, backend, bytes)) {
+            return {};
+        }
+        const int slot = sched->prefetch_cur;
+        sched->prefetch_cur = (slot + 1) % sched->prefetch_n_slots;
+        if (sched->prefetch_used[slot]) {
+            ggml_backend_event_wait(sched->prefetch_backend, sched->prefetch_free[slot]);
+        }
+        auto staged = ggml_backend_sched_staged_tensor(sched, dst, slot);
+        ggml_backend_tensor_set_async(sched->prefetch_backend, &staged, input->data, 0, bytes);
+        ggml_backend_event_record(sched->prefetch_ready[slot], sched->prefetch_backend);
+        if (getenv("GGML_SCHED_PREFETCH_TRACE")) {
+            fprintf(stderr, "prefetch lookahead: producer=%d consumer=%d slot=%d bytes=%zu\n", split_id, split_id + 1, slot, bytes);
+        }
+        return {input, slot};
+    }
+    return {};
+}
+
 static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t sched) {
     // Every exit, including a later backend's failure, must release the worker's
     // borrowed graph before a caller can reset/reallocate scheduler storage.
@@ -2711,6 +2784,8 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
     }
 
     int prev_backend_id = -1;
+    const bool lookahead_enabled = sched->prefetch_lookahead && !sched->callback_eval && !sched->async_cpu_enabled;
+    ggml_sched_expert_lookahead lookahead;
 
     for (int split_id = 0; split_id < sched->n_splits; split_id++) {
         struct ggml_backend_sched_split * split = &splits[split_id];
@@ -2795,10 +2870,23 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
             if (ggml_backend_sched_is_host_weight(split->inputs[input_id]) && sched->hv_tensor_requires_copy[hash_id(split->inputs[input_id])]) {
                 ggml_tensor * input = split->inputs[input_id];
                 ggml_tensor * input_cpy = tensor_copy(input, split_backend_id, sched->cur_copy);
+                if (input == lookahead.input) {
+                    const int slot = lookahead.slot;
+                    // A rejected device copy falls through to the normal callback after the wait.
+                    auto staged = ggml_backend_sched_staged_tensor(sched, input_cpy, slot);
+                    ggml_backend_event_wait(split_backend, sched->prefetch_ready[slot]);
+                    const bool copied = split_backend->iface.cpy_tensor_async(split_backend, split_backend, &staged, input_cpy);
+                    ggml_backend_event_record(sched->prefetch_free[slot], split_backend);
+                    sched->prefetch_used[slot] = true;
+                    lookahead = {};
+                    if (copied) {
+                        continue;
+                    }
+                }
                 // with a large batch virtually every expert is used, so instead of waiting
                 // for the routing ids, upload the full tensor through the prefetch backend
                 // and let the copy overlap compute of the previous split
-                if (sched->prefetch_experts && !sched->callback_eval && split_prefetch_slot == -1 && split->graph.n_nodes > 0) {
+                if (!sched->prefetch_lookahead && sched->prefetch_experts && !sched->callback_eval && split_prefetch_slot == -1 && split->graph.n_nodes > 0) {
                     ggml_tensor * node = split->graph.nodes[0];
                     if (ggml_backend_buffer_get_usage(input->buffer) == GGML_BACKEND_BUFFER_USAGE_WEIGHTS &&
                         ggml_backend_buffer_is_host(input->buffer) &&
@@ -2901,6 +2989,10 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
         }
 
         prev_backend_id = split_backend_id;
+        if (lookahead_enabled) {
+            GGML_ASSERT(lookahead.input == nullptr);
+            lookahead = ggml_backend_sched_lookahead(sched, split_id);
+        }
     }
 
     if (sched->cpu_async != nullptr && sched->cpu_async->pending) {
@@ -2996,6 +3088,14 @@ ggml_backend_sched_t ggml_backend_sched_new(
     sched->prefetch_experts = op_offload && prefetch_n_slots > 0;
     // default of 3 covers the gate/up/down expert tensors of one MoE layer
     sched->prefetch_n_slots = prefetch_n_slots <= 1 ? 3 : std::min(prefetch_n_slots, GGML_SCHED_MAX_PREFETCH_SLOTS);
+    const char * lookahead = getenv("GGML_SCHED_PREFETCH_LOOKAHEAD");
+    if (lookahead && strcmp(lookahead, "1") == 0 && sched->prefetch_experts &&
+            getenv("GGML_SCHED_PREFETCH_BUDGET_MIB") && sched->n_copies == 1 && n_backends == 2) {
+        ggml_backend_dev_t dev = backends[0]->device;
+        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
+        sched->prefetch_lookahead = reg && strcmp(ggml_backend_reg_name(reg), "CUDA") == 0 &&
+                ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_GPU;
+    }
 
     sched->cpu_async = nullptr;
     sched->async_cpu_enabled = false;
@@ -3008,6 +3108,9 @@ ggml_backend_sched_t ggml_backend_sched_new(
 void ggml_backend_sched_free(ggml_backend_sched_t sched) {
     if (sched == NULL) {
         return;
+    }
+    if (sched->prefetch_lookahead && sched->prefetch_backend) {
+        ggml_backend_sched_synchronize(sched);
     }
     for (int b = 0; b < sched->n_backends; b++) {
         for (int c = 0; c < sched->n_copies; c++) {
